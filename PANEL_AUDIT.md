@@ -117,3 +117,8 @@ Open: vertical white lines were reported on an early build and not re-checked.
    the host to the 2.x line (v0.1.9) made the radio disappear and was
    reverted in v0.1.10. The 3.x host stays; the advisory is logged once per
    boot and Wi-Fi works.
+6. On-device OTA — **v0.1.16**: the updater loops `esp_https_ota_perform()`
+   to completion (the CDN resume path returns IN_PROGRESS = "call again"),
+   runs from the direct Pages mirror, compares app descriptors, and needs
+   no version file. The first on-hardware OTA run (v0.1.13 era) failed for
+   exactly this reason and is fixed in v0.1.16.
