@@ -32,7 +32,7 @@
   #send { flex: 1; min-width: 12rem; }
   .hint { color: #7a89b8; font-family: system-ui, sans-serif; font-size: .85rem; flex-basis: 100%; }
 </style>
-</head>
+<script>window.addEventListener("load",()=>{const s=document.getElementById("srv");if(s && !s.value) s.value = location.hostname + ":8766";});</script></head>
 <body>
 <header>
   <b>J.A.R.V.I.S. panel console</b>
@@ -208,7 +208,7 @@ function queueForUpload(line) {
 }
 
 setInterval(async () => {
-  const ep = el.srv.value.trim();
+  const ep = el.srv.value.trim() || `${location.hostname}:8766`;
   if (!ep || !el.stream.checked || !unsent.length || posting) return;
   posting = true;
   const batch = unsent.splice(0, BATCH_MAX);
