@@ -23,6 +23,7 @@ static volatile bool s_capturing;
 static volatile bool s_turn_done;
 static jarvis_audio_silence_cb_t s_silence_cb;
 static jarvis_audio_barge_cb_t s_barge_cb;
+static jarvis_audio_barge_cb_t s_openline_cb;
 static volatile float s_mic_level;      /* 0..1, EMA of mic RMS (UI poll) */
 
 /* ---------------- playback ------------------------------------------------ */
@@ -197,6 +198,10 @@ static void afe_event_cb(jarvis_afe_event_t ev)
         if (s_barge_cb) {
             s_barge_cb();
         }
+    } else if (ev == JARVIS_AFE_EV_OPEN_LINE) {
+        if (s_openline_cb) {
+            s_openline_cb();
+        }
     }
 }
 #endif
@@ -230,6 +235,11 @@ void jarvis_audio_set_silence_cb(jarvis_audio_silence_cb_t cb)
 void jarvis_audio_set_barge_cb(jarvis_audio_barge_cb_t cb)
 {
     s_barge_cb = cb;
+}
+
+void jarvis_audio_set_openline_cb(jarvis_audio_barge_cb_t cb)
+{
+    s_openline_cb = cb;
 }
 
 void jarvis_audio_set_volume(int percent)

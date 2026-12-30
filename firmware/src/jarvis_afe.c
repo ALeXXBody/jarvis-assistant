@@ -69,6 +69,7 @@ static jarvis_afe_event_cb_t s_event_cb;
 /* Playback timing, for the barge-in settle guard (tick counts, 0 = never). */
 static volatile uint32_t s_last_push_tick;
 static volatile uint32_t s_play_start_tick;
+static volatile TickType_t s_openline_pause_until;
 
 static TaskHandle_t s_feed_task;
 static TaskHandle_t s_fetch_task;
@@ -202,6 +203,7 @@ static void afe_fetch_task(void *arg)
     bool     prev_speech = false;
     uint32_t elapsed_ms  = 0;       /* while capturing */
     uint32_t quiet_ms    = 0;       /* continuous non-speech, always */
+    uint32_t idle_speech_ms = 0;    /* sustained speech while idle (Open Line) */
 
     while (true) {
         afe_fetch_result_t *res = s_afe->fetch(s_afe_data);
@@ -283,6 +285,27 @@ static void afe_fetch_task(void *arg)
                 if (s_event_cb) {
                     s_event_cb(JARVIS_AFE_EV_BARGE_IN);
                 }
+            }
+
+            /* Open Line: sustained speech while nothing of ours is playing.
+             * The AFE fires once per speech burst, after OPENLINE_LATCH_MS
+             * of continuous VAD speech - brief noises (doors, claps, one TV
+             * syllable) never reach the turn machinery. The turn layer
+             * decides whether to open (settings toggle, link up, pause).  */
+            bool openline_paused =
+                (int32_t)(xTaskGetTickCount() - s_openline_pause_until) < 0;
+            if (!playing && !openline_paused && speech && quiet_ms == 0 &&
+                idle_speech_ms < UINT32_MAX - frame_ms) {
+                idle_speech_ms += frame_ms;
+                if (idle_speech_ms >= JARVIS_AFE_OPENLINE_LATCH_MS) {
+                    idle_speech_ms = 0;
+                    ESP_LOGI(TAG, "open line: sustained speech while idle");
+                    if (s_event_cb) {
+                        s_event_cb(JARVIS_AFE_EV_OPEN_LINE);
+                    }
+                }
+            } else if (!speech) {
+                idle_speech_ms = 0;
             }
             speech_seen = false;
             elapsed_ms  = 0;
@@ -380,6 +403,11 @@ esp_err_t jarvis_afe_start(void)
     return ESP_OK;
 }
 
+void jarvis_afe_pause_openline(uint32_t ms)
+{
+    s_openline_pause_until = xTaskGetTickCount() + pdMS_TO_TICKS(ms);
+}
+
 #else /* !JARVIS_HAVE_AFE — inert stubs so callers need no #ifdefs ---------- */
 
 bool jarvis_afe_running(void) { return false; }
@@ -394,6 +422,11 @@ void jarvis_afe_push_reference(const int16_t *pcm, size_t samples)
 esp_err_t jarvis_afe_start(void)
 {
     return ESP_ERR_NOT_SUPPORTED;
+}
+
+void jarvis_afe_pause_openline(uint32_t ms)
+{
+    (void)ms;   /* Open Line lives in the AFE build; nothing to pause here */
 }
 
 #endif /* JARVIS_HAVE_AFE */

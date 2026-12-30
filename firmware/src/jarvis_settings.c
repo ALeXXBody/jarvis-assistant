@@ -35,6 +35,7 @@ esp_err_t jarvis_settings_init(void)
         strlcpy(s_cfg.ota_url, JARVIS_DEFAULT_OTA_URL, sizeof(s_cfg.ota_url));
         strlcpy(s_cfg.conversation, JARVIS_DEFAULT_CONVERSATION, sizeof(s_cfg.conversation));
         s_cfg.volume = 75;
+        s_cfg.open_line = JARVIS_DEFAULT_OPEN_LINE;
         return ESP_OK;
     }
 
@@ -48,6 +49,9 @@ esp_err_t jarvis_settings_init(void)
         vol = 75;
     }
     s_cfg.volume = (int)vol;
+    uint8_t ol = JARVIS_DEFAULT_OPEN_LINE ? 1 : 0;
+    nvs_get_u8(h, "open_line", &ol);
+    s_cfg.open_line = ol != 0;
     nvs_close(h);
 
     /* One-time OTA-source migration. Panels flashed before v0.1.13 carry the
@@ -95,6 +99,7 @@ esp_err_t jarvis_settings_save(const jarvis_settings_t *s)
     nvs_set_str(h, "ota_url", s->ota_url);
     nvs_set_str(h, "conversation", s->conversation);
     nvs_set_i32(h, "volume", s->volume);
+    nvs_set_u8(h, "open_line", s->open_line ? 1 : 0);
     err = nvs_commit(h);
     nvs_close(h);
     if (err == ESP_OK) {
@@ -129,6 +134,13 @@ esp_err_t jarvis_settings_set_ota_url(const char *url)
     if (url) {
         strlcpy(s.ota_url, url, sizeof(s.ota_url));
     }
+    return jarvis_settings_save(&s);
+}
+
+esp_err_t jarvis_settings_set_open_line(bool on)
+{
+    jarvis_settings_t s = *jarvis_settings();
+    s.open_line = on;
     return jarvis_settings_save(&s);
 }
 

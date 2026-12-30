@@ -18,6 +18,7 @@ static const char *TAG = "turn";
  * than "you can interrupt an answer". Starting a turn when idle still needs a
  * tap.
  */
+static void jarvis_turn_open_line(void);
 static void jarvis_turn_voice_barge_in(void)
 {
     jarvis_state_t st = jarvis_state_get();
@@ -36,6 +37,23 @@ void jarvis_turn_init(void)
     jarvis_audio_set_silence_cb(jarvis_turn_stop_listening);
     /* Optional: hands-free barge-in (only fires on the AFE build). */
     jarvis_audio_set_barge_cb(jarvis_turn_voice_barge_in);
+    /* Open Line: sustained idle speech opens a turn by itself. */
+    jarvis_audio_set_openline_cb(jarvis_turn_open_line);
+}
+
+/* Open Line entry point (SR build): the AFE latched ~250 ms of speech while
+ * the panel was idle. Open a turn if the feature is on, the brain link is
+ * up and we are not mid-turn; otherwise stay quiet (touch still works). */
+static void jarvis_turn_open_line(void)
+{
+    jarvis_state_t st = jarvis_state_get();
+    if (st != JVS_IDLE || !jarvis_settings()->open_line ||
+        !jarvis_ws_connected()) {
+        return;
+    }
+    ESP_LOGI(TAG, "open line: idle speech opens a turn");
+    jarvis_state_push_line("[voice] open line");
+    jarvis_turn_start_listening();
 }
 
 void jarvis_turn_start_listening(void)

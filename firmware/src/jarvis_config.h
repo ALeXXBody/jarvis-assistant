@@ -37,6 +37,10 @@
 #define JARVIS_DEFAULT_WIFI_SSID ""
 #define JARVIS_DEFAULT_WIFI_PASS ""
 
+/* --- Open Line (SR build) ------------------------------------------------ */
+/* Idle speech opens a turn by itself - no wake word, no touch. */
+#define JARVIS_DEFAULT_OPEN_LINE 1
+
 /* --- Audio -------------------------------------------------------------- */
 #define JARVIS_SAMPLE_RATE      16000          /* Hz, mono, matches bridge */
 #define JARVIS_CHANNELS         1
@@ -144,5 +148,13 @@
  * Without this, J.A.R.V.I.S. would interrupt itself the moment a reply started.
  * The gap below is what distinguishes "still playing" from "already stopped". */
 #define JARVIS_AFE_BARGE_SETTLE_MS  300
+/* Open Line: how much continuous VAD speech while idle opens a turn. 250 ms
+ * reads as a deliberate word, not a door or a cough. Tunable on hardware. */
+#define JARVIS_AFE_OPENLINE_LATCH_MS 250
 #define JARVIS_AFE_PLAY_GAP_MS      150
 #endif
+
+/* After an empty (noise) turn, Open Line pauses this long so a loud room
+ * cannot make the panel chatter "I didn't catch that." at itself. Lives
+ * OUTSIDE the AFE guard: the WS layer uses it in both builds (inert there). */
+#define JARVIS_OPENLINE_COOLDOWN_MS (30 * 1000)

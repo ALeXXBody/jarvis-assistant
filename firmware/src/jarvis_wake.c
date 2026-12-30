@@ -45,7 +45,7 @@ static void touch_task(void *arg)
             jarvis_ui_tap(pt.x, pt.y);
         }
         was = now;
-        vTaskDelay(pdMS_TO_TICKS(25));
+        vTaskDelay(pdMS_TO_TICKS(12));
     }
 }
 
@@ -171,6 +171,16 @@ static void console_exec(char *line)
         return;
     }
 
+    if (!strcmp(cmd, "openline")) {
+        char *arg = strtok_r(NULL, " \t", &save);
+        bool on = arg ? (strcmp(arg, "on") == 0 || strcmp(arg, "1") == 0)
+                      : !jarvis_settings()->open_line;
+        esp_err_t e = jarvis_settings_set_open_line(on);
+        ESP_LOGI(TAG, "open line: %s (%s)",
+                 jarvis_settings()->open_line ? "on" : "off", esp_err_to_name(e));
+        return;
+    }
+
     if (!strcmp(cmd, "cfg")) {
         cfg_show();
         return;
@@ -184,7 +194,7 @@ static void console_exec(char *line)
     if (!strcmp(cmd, "help")) {
         ESP_LOGI(TAG, "console: l/s/x/a/d = turn ctrl | r reconnect | u update"
                       " | +/- vol | w <ssid> <pass> | srv <url> [conv]"
-                      " | cfg | state | touch | help");
+                      " | openline [on|off] | cfg | state | touch | help");
         return;
     }
 

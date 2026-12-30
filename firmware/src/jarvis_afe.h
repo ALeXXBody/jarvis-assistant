@@ -74,11 +74,18 @@ typedef enum {
     /* The user finished speaking: VAD went speech -> silence while capturing.
      * This is the endpoint the turn machinery should act on. */
     JARVIS_AFE_EV_END_OF_SPEECH,
+/* Open Line: sustained speech while the panel is idle (>= latch ms,
+ * no playback running) - the turn machine may open a turn by itself. */
+    JARVIS_AFE_EV_OPEN_LINE,
     /* Voice onset while NOT capturing — i.e. the user started talking over a
      * reply. Used for hands-free barge-in. Only raised after a quiet period,
      * so residual echo right at the start of playback does not trigger it. */
     JARVIS_AFE_EV_BARGE_IN,
 } jarvis_afe_event_t;
+
+/* Pauses the Open Line idle-speech latch for `ms` milliseconds (used after a
+ * noise-only turn so a loud room cannot trigger back-to-back turns). */
+void jarvis_afe_pause_openline(uint32_t ms);
 
 typedef void (*jarvis_afe_event_cb_t)(jarvis_afe_event_t ev);
 void jarvis_afe_set_event_cb(jarvis_afe_event_cb_t cb);

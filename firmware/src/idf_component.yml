@@ -43,3 +43,12 @@ dependencies:
     version: "2.6.0"
     matches:
       - if: "$CONFIG{JARVIS_ENABLE_ESP_SR} == True"
+  # esp-sr 2.6.0's CMake includes esp-dl's compile_register.cmake, which the
+  # newer 3.3.18 no longer ships, and 3.3.12 mismatches esp-sr's prebuilt
+  # libs (SpeechFeatureBase vtable). 3.3.14 is the field-proven pairing
+  # (the December build resolved exactly this). Also gated, so the default
+  # build still never downloads esp-dl.
+  espressif/esp-dl:
+    version: "3.3.14"
+    matches:
+      - if: "$CONFIG{JARVIS_ENABLE_ESP_SR} == True"

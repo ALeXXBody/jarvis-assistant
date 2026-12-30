@@ -44,6 +44,9 @@ void jarvis_audio_set_silence_cb(jarvis_audio_silence_cb_t cb);
  * never fires and the handler is optional. */
 typedef void (*jarvis_audio_barge_cb_t)(void);
 void jarvis_audio_set_barge_cb(jarvis_audio_barge_cb_t cb);
+/* Open Line callback (SR build): sustained idle speech - the turn machine
+ * decides whether to open a turn (settings toggle, link, noise pause). */
+void jarvis_audio_set_openline_cb(jarvis_audio_barge_cb_t cb);
 
 /* 0..100, non-blocking. */
 void jarvis_audio_set_volume(int percent);

@@ -11,6 +11,7 @@ typedef struct {
     char ota_url[200];    /* release base URL for OTA; "" disables updates */
     char conversation[48];
     int  volume;          /* 0..100 */
+    bool open_line;       /* Open Line: idle speech opens a turn (SR build) */
 } jarvis_settings_t;
 
 /* Loads settings from NVS, applying compile-time defaults for missing keys. */
@@ -27,3 +28,4 @@ esp_err_t jarvis_settings_set_wifi(const char *ssid, const char *pass);
 esp_err_t jarvis_settings_set_server(const char *url, const char *conversation);
 esp_err_t jarvis_settings_set_ota_url(const char *url);
 esp_err_t jarvis_settings_set_volume(int volume);
+esp_err_t jarvis_settings_set_open_line(bool on);

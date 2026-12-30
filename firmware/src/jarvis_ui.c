@@ -492,6 +492,37 @@ static void draw_transcript(uint16_t *fb, const jarvis_snapshot_t *s, float t)
     }
 }
 
+/* The words ARE the interface. While listening, the live partial transcript
+ * sits INSIDE the reactor ring, large and bright (it used to be a small dim
+ * line at the bottom edge - the single biggest "toy" offender). While
+ * speaking, the reply is shown large so you can read along.              */
+static void draw_live_center(uint16_t *fb, const jarvis_snapshot_t *s, float t)
+{
+    (void)t;
+    const int cy = SCR_H / 2;
+    char rows[5][128];
+
+    if (s->state == JVS_LISTENING && s->user_text[0]) {
+        int n = wrap_text(s->user_text, 0, 2, SCR_W - 200, rows, 3);
+        if (n > 0) {
+            for (int i = 0; i < n; i++) {
+                int y = cy + 44 + i * 48;
+                draw_text_centered_aa(fb, y, rows[i], C_TEXT_HI, 0, 2);
+            }
+        }
+        return;
+    }
+    if (s->state == JVS_SPEAKING && s->reply_text[0]) {
+        int n = wrap_text(s->reply_text, 0, 2, SCR_W - 200, rows, 5);
+        if (n > 0) {
+            for (int i = 0; i < n; i++) {
+                int y = cy + 44 + i * 48;
+                draw_text_centered_aa(fb, y, rows[i], C_TEXT, 0, 2);
+            }
+        }
+    }
+}
+
 /* ------------------------------------------------ reactor / waveform ------ */
 
 #define WAVE_N 40
@@ -541,6 +572,9 @@ static volatile bool  s_scanning;
 static int            s_sel = -1;       /* selected scan index              */
 static const char    *s_set_msg;
 static TickType_t     s_set_msg_until;
+/* Visual press feedback: the key that was just tapped lights up until this
+ * tick. Without it the keyboard gives no answer at all - "dead glass".    */
+static struct { int x0, y0, x1, y1; TickType_t until; } s_press;
 
 static void set_msg(const char *m)
 {
@@ -678,13 +712,15 @@ static void draw_button(uint16_t *fb, int x0, int y0, int x1, int y1,
     draw_text_aa(fb, bx, ty, up, textc, 0, 2);
 }
 
-static void draw_settings(uint16_t *fb, const jarvis_snapshot_t *s)
+static void draw_settings(uint16_t *fb, const jarvis_snapshot_t *s, float t)
 {
     (void)s;
     fill_thin(fb, 0, 118, SCR_W, 119, C_HAIR);
 
     draw_button(fb, 24, 30, 220, 92, C_HAIR, C_TEXT, "BACK");
     draw_text_aa(fb, 254, 40, "SETUP", C_TEXT_HI, 1, 10);
+    draw_button(fb, 240, 30, 436, 92, C_HAIR, C_HAIR,
+                jarvis_settings()->open_line ? "OPEN LINE ON" : "OPEN LINE OFF");
     draw_button(fb, 448, 30, 604, 92, C_HAIR, C_IDLE, "UPDATE");
     draw_button(fb, SCR_W - 180, 30, SCR_W - 24, 92, C_HAIR, C_IDLE, "RESCAN");
     fill_thin(fb, 0, 116, SCR_W, 117, C_HAIR);
@@ -720,14 +756,26 @@ static void draw_settings(uint16_t *fb, const jarvis_snapshot_t *s)
     draw_text_aa(fb, 24, SET_PASS_Y, "PASSWORD", C_TEXT_DIM, 0, 6);
     fill_thin(fb, 24, SET_PASS_Y + 34, SCR_W - 24, SET_PASS_Y + 86,
               s_field == 0 ? C_IDLE : C_HAIR);
-    draw_text_aa(fb, 40, SET_PASS_Y + 48,
-                 s_pass[0] ? s_pass : "(empty)", C_TEXT, 0, 2);
+    {
+        const char *txt = s_pass[0] ? s_pass : "(empty)";
+        draw_text_aa(fb, 40, SET_PASS_Y + 48, txt, C_TEXT, 0, 2);
+        if (s_field == 0 && (((int)(t * 2.0f)) & 1)) {   /* live caret */
+            int cx = 40 + text_w(txt, 0, 2) + 8;
+            fill_rect(fb, cx, SET_PASS_Y + 46, cx + 4, SET_PASS_Y + 78, C_TEXT_HI);
+        }
+    }
 
     draw_text_aa(fb, 24, SET_URL_Y, "BRAIN URL", C_TEXT_DIM, 0, 6);
     fill_thin(fb, 24, SET_URL_Y + 34, SCR_W - 24, SET_URL_Y + 86,
               s_field == 1 ? C_IDLE : C_HAIR);
-    draw_text_aa(fb, 40, SET_URL_Y + 48,
-                 s_url[0] ? s_url : "(empty)", C_TEXT, 0, 1);
+    {
+        const char *txt = s_url[0] ? s_url : "(empty)";
+        draw_text_aa(fb, 40, SET_URL_Y + 48, txt, C_TEXT, 0, 1);
+        if (s_field == 1 && (((int)(t * 2.0f)) & 1)) {
+            int cx = 40 + text_w(txt, 0, 1) + 8;
+            fill_rect(fb, cx, SET_URL_Y + 44, cx + 4, SET_URL_Y + 78, C_TEXT_HI);
+        }
+    }
 
     draw_button(fb, 24, SET_APPLY_Y, SCR_W - 24, SET_APPLY_Y + 64,
                 s_field == 0 ? C_IDLE : C_HAIR, C_TEXT_HI,
@@ -769,6 +817,20 @@ static void draw_settings(uint16_t *fb, const jarvis_snapshot_t *s)
                     lit ? C_IDLE : C_HAIR, lit ? C_IDLE : C_TEXT,
                     kbd_special[i]);
     }
+
+    /* press feedback: a thick bright frame around the key tapped <120ms ago */
+    if ((int)(xTaskGetTickCount() - s_press.until) < 0) {
+        for (int k = 0; k < 4; k++) {
+            fill_thin(fb, s_press.x0 + k, s_press.y0 + k,
+                      s_press.x1 - k, s_press.y0 + 1 + k, C_TEXT_HI);
+            fill_thin(fb, s_press.x0 + k, s_press.y1 - 1 - k,
+                      s_press.x1 - k, s_press.y1 - k, C_TEXT_HI);
+            fill_thin(fb, s_press.x0 + k, s_press.y0 + k,
+                      s_press.x0 + 1 + k, s_press.y1 - k, C_TEXT_HI);
+            fill_thin(fb, s_press.x1 - 1 - k, s_press.y0 + k,
+                      s_press.x1 - k, s_press.y1 - k, C_TEXT_HI);
+        }
+    }
 }
 
 /* -------------------------------------------------- settings taps --------- */
@@ -782,6 +844,14 @@ static void settings_tap(uint16_t px, uint16_t py)
     }
     if (px >= SCR_W - 190 && py >= 30 && py <= 92) {
         start_scan();
+        return;
+    }
+    if (px >= 240 && px < 436 && py >= 30 && py <= 92) {
+        esp_err_t e = jarvis_settings_set_open_line(!jarvis_settings()->open_line);
+        set_msg(e == ESP_OK
+                ? (jarvis_settings()->open_line ? "open line: on"
+                                                : "open line: off")
+                : "open line: save failed");
         return;
     }
     if (px >= 440 && px < 604 && py >= 30 && py <= 92) {
@@ -822,16 +892,24 @@ static void settings_tap(uint16_t px, uint16_t py)
         return;
     }
 
-    /* keyboard rows */
+    /* keyboard rows. Hit rects are expanded to touch each other (the 4 px
+     * gaps and 6 px row gaps are dead zones no finger should have to hit);
+     * every accepted key lights up for ~120 ms (s_press) so the keyboard
+     * ANSWERS the finger.                                              */
+    TickType_t now_t = xTaskGetTickCount();
     int yk = KBD_Y0;
     for (int r = 0; r < 3; r++) {
-        if (py >= yk && py < yk + KBD_KEY_H) {
+        if (py >= yk - 3 && py < yk + KBD_KEY_H + 3) {
             int count = strlen(kbd_letters[r]);
             int row_w = count * KBD_KEY_W + (count - 1) * 4;
             int x = (SCR_W - row_w) / 2;
             for (int k = 0; k < count; k++) {
-                if (px >= x && px < x + KBD_KEY_W) {
+                if (px >= x - 4 && px < x + KBD_KEY_W + 4) {
                     kbd_char(kbd_letters[r][k]);
+                    s_press = (typeof(s_press)){ x - 4, yk - 3,
+                                                x + KBD_KEY_W + 4,
+                                                yk + KBD_KEY_H + 3,
+                                                now_t + pdMS_TO_TICKS(120) };
                     return;
                 }
                 x += KBD_KEY_W + 4;
@@ -839,11 +917,15 @@ static void settings_tap(uint16_t px, uint16_t py)
         }
         yk += KBD_ROW_STEP;
     }
-    if (py >= yk && py < yk + KBD_KEY_H) {
+    if (py >= yk - 3 && py < yk + KBD_KEY_H + 3) {
         int x = 16;
         for (int i = 0; i < 10; i++) {
-            if (px >= x && px < x + KBD_KEY_W) {
+            if (px >= x - 4 && px < x + KBD_KEY_W + 4) {
                 kbd_char((char)('0' + i));
+                s_press = (typeof(s_press)){ x - 4, yk - 3,
+                                            x + KBD_KEY_W + 4,
+                                            yk + KBD_KEY_H + 3,
+                                            now_t + pdMS_TO_TICKS(120) };
                 return;
             }
             x += KBD_KEY_W + 4;
@@ -851,10 +933,11 @@ static void settings_tap(uint16_t px, uint16_t py)
         return;
     }
     yk += KBD_ROW_STEP;
-    if (py >= yk && py < yk + KBD_KEY_H) {
+    if (py >= yk - 3 && py < yk + KBD_KEY_H + 3) {
         for (int i = 0; i < KBD_SPECIAL_N; i++) {
             int x0 = 16 + i * (kbd_special_w() + 4);
-            if (px >= x0 && px < x0 + kbd_special_w()) {
+            int x1 = x0 + kbd_special_w();
+            if (px >= x0 - 4 && px < x1 + 4) {
                 if (i == 0) {
                     s_shift = !s_shift;
                 } else if (i == KBD_SPECIAL_N - 1) {
@@ -862,6 +945,9 @@ static void settings_tap(uint16_t px, uint16_t py)
                 } else {
                     kbd_char(kbd_special[i][0]);
                 }
+                s_press = (typeof(s_press)){ x0 - 4, yk - 3, x1 + 4,
+                                            yk + KBD_KEY_H + 3,
+                                            now_t + pdMS_TO_TICKS(120) };
                 return;
             }
         }
@@ -946,7 +1032,7 @@ static void ui_task(void *arg)
             if (s_set_open) {
                 /* settings sheet gets the whole frame */
                 fill_rect(fb, 0, 0, SCR_W, SCR_H, C_BG);
-                draw_settings(fb, &snap);
+                draw_settings(fb, &snap, t);
                 bsp_display_flush(0, 0, SCR_W, SCR_H);
                 t += 1.0f / JARVIS_UI_FPS;
                 vTaskDelay(pdMS_TO_TICKS(1000 / JARVIS_UI_FPS));
@@ -1023,6 +1109,9 @@ static void ui_task(void *arg)
             draw_label_centered_aa(fb, 936,
                                    jarvis_state_name(snap.state), st.text, 2, 14);
             draw_status_line(fb, &snap);
+
+            /* the conversation is the centerpiece (listening + speaking) */
+            draw_live_center(fb, &snap, t);
 
             fill_thin(fb, 0, 1046, SCR_W, 1047, C_HAIR);
             draw_transcript(fb, &snap, t);

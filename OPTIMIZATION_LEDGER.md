@@ -134,6 +134,25 @@ brain box services are decommissioned; the panel's brain is now a dedicated
 | D | old brain decommission (services stopped/disabled, /opt/jarvis + .hermes archived + removed) | **done** (archive kept on that box) |
 | E | pin the voice agent to a local model (ollama/qwen3-fast) | open — the frontmatter pin kills turns under serve; needs provider-resolution debugging; reintroduce the LLM warm ping with it |
 
+### P6 — Device Experience (DX) + Open Line — the "stop cherry-picking" track
+
+The user's directive: the device itself — graphics, layout, feel — is the
+product; touch reliability and hands-free are part of it, not side notes.
+
+| # | item | status |
+|---|---|---|
+| A | touch: vendor-parity contact parsing (flags nibble skipped, axis nibble masked — flagged slot-0 entries were surfacing garbage/stale contacts) | **done** v0.1.15 |
+| B | touch: 12 ms poll (was 25) | **done** v0.1.15 |
+| C | keyboard: full-gap hit margins (no dead zones between keys), 120 ms press flash, live caret in the focused field | **done** v0.1.15 |
+| D | voice screens: live partial transcript INSIDE the reactor, large and bright, while listening; big read-along reply while speaking (the words were a tiny dim bottom line — the main "toy" offender) | **done** v0.1.15 |
+| E | **Open Line** — no wake word, no touch: idle speech (250 ms VAD latch, no playback running) opens a turn; barge-in stays instant; after a noise-only turn the latch pauses 30 s; toggle in the setup header + console `openline [on/off]`, persisted in NVS | **done** v0.1.15 (SR build) |
+| F | tooling: retired the obsolete esp_hosted builder patch (pioarduino handles the forced-include natively now); pinned esp-dl **3.3.14** as the esp-sr 2.6.0 pairing (3.3.18 dropped the cmake file, 3.3.12 mismatches the prebuilt libs) | **done** v0.1.15 |
+| G | deeper visual identity (typography scale, color system, depth/layout grid) | open — next DX pass; hardware-verify C/D/E first |
+| H | wake-word | **rejected by user** — Open Line replaces it |
+
+Release: v0.1.15 — default assets (OTA) + `-sr` suffixed assets (fresh USB
+install for the Open Line build: bootloader/partitions/firmware/srmodels).
+
 ### P4 — panel UX polish (after P2)
 
 Interrupt-detection misfires (the "speaking → idle 187 ms" flips), status

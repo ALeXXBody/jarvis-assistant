@@ -2,6 +2,7 @@
 #include "jarvis_config.h"
 #include "jarvis_state.h"
 #include "jarvis_audio.h"
+#include "jarvis_afe.h"
 #include "jarvis_turn.h"
 #include "jarvis_wifi.h"
 
@@ -84,6 +85,7 @@ static void handle_agent_status(cJSON *o)
 
 static void handle_done(cJSON *o)
 {
+    const char *reply = NULL;
     cJSON *timing = cJSON_GetObjectItemCaseSensitive(o, "timing");
     if (cJSON_IsObject(timing)) {
         cJSON *secs = cJSON_GetObjectItemCaseSensitive(timing, "total_turn_seconds");
@@ -106,6 +108,15 @@ static void handle_done(cJSON *o)
         jarvis_state_set(JVS_IDLE);
     }
     jarvis_state_status("Ready");
+
+    /* Open Line noise guard: a turn with no reply and nothing spoken was a
+     * room noise pickup. Pause the idle latch so a loud room cannot make
+     * the panel answer itself back to back. */
+    if ((!reply || !*reply) && jarvis_afe_running()) {
+        jarvis_afe_pause_openline(JARVIS_OPENLINE_COOLDOWN_MS);
+        ESP_LOGI(TAG, "open line paused %ds (no reply - noise?)",
+                 JARVIS_OPENLINE_COOLDOWN_MS / 1000);
+    }
 }
 
 static void handle_text(const char *json)

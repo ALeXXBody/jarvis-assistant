@@ -253,15 +253,26 @@ static bool touch_fetch(uint16_t *rx, uint16_t *ry)
         s_i2c_err++;
         return false;
     }
-    uint8_t fingers = buf[0] > GSL_MAX_FINGERS ? GSL_MAX_FINGERS : buf[0];
-    if (fingers == 0) {
-        s_no_touch++;
-        return false;
+    uint8_t contacts = buf[0] > 10 ? 10 : buf[0];
+
+    /* Vendor-parity contact parsing (Guition esp_lcd_touch_gsl3680):
+     * each contact is 4 bytes; the high nibble of byte 1 is FLAGS/KEY data,
+     * NOT coordinates - flagged entries are skipped, and the axis bit is
+     * masked to the low nibble. Without the filter a flagged slot-0 entry
+     * surfaced garbage or stale contacts: taps landed wrong or "needed a
+     * long press to register".                                       */
+    for (uint8_t i = 0; i < contacts; i++) {
+        const uint8_t *p = &buf[4 + 4 * i];
+        if (p[1] & 0xf0) {
+            continue;                       /* key/flag entry, not a touch */
+        }
+        *rx = (uint16_t)(p[2] | ((uint16_t)(p[3] & 0x0f) << 8));
+        *ry = (uint16_t)(p[0] | ((uint16_t)(p[1] & 0x0f) << 8));
+        s_taps++;
+        return true;
     }
-    s_taps++;
-    *rx = (uint16_t)(((buf[7] & 0x0f) << 8) | buf[6]);
-    *ry = (uint16_t)((buf[5] << 8) | buf[4]);
-    return true;
+    s_no_touch++;
+    return false;
 }
 
 bool bsp_touch_read(bsp_touch_point_t *pt)
