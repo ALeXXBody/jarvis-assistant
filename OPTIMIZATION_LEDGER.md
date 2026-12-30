@@ -120,6 +120,20 @@ before a release), a 60-second registry diff is enough to see if any of the
 "newest" verdicts above went stale; upgrades land immediately when the
 registry moves, gated by the build + one verified flash as usual.
 
+### P5 — brain swap: OpenCode (user decision: OpenCode-only, bridge moved to the NAS)
+
+**Status: DONE and verified (2026-12-30).** Hermes, llmproxy and the old
+brain box services are decommissioned; the panel's brain is now a dedicated
+`opencode serve` on the NAS driven by `bridge/server.py` (v4).
+
+| # | item | status |
+|---|---|---|
+| A | OpenCodeBrain client (session create/reuse, agent bind, prompt + poll-stream, abort on barge-in) | **done** — e2e: STT 2.9 s, TTFT 1.4–1.8 s, first audio 4.3–4.9 s after end-of-speech |
+| B | voice agent (`~/.config/opencode/agent/voice.md`, spoken style + tool discipline) | **done** — but MUST live in the config tree the serve loads (HOME decides); a bind to an unknown agent silently wedges the session (204 ≠ success) |
+| C | bridge + opencode-voice systemd units on the NAS, shared env file | **done** |
+| D | old brain decommission (services stopped/disabled, /opt/jarvis + .hermes archived + removed) | **done** (archive kept on that box) |
+| E | pin the voice agent to a local model (ollama/qwen3-fast) | open — the frontmatter pin kills turns under serve; needs provider-resolution debugging; reintroduce the LLM warm ping with it |
+
 ### P4 — panel UX polish (after P2)
 
 Interrupt-detection misfires (the "speaking → idle 187 ms" flips), status

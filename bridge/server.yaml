@@ -1,44 +1,21 @@
-# JARVIS voice pipeline config — secrets live in ~/.hermes/.env (not here).
+# JARVIS voice pipeline config — secrets live in the service unit env (not here).
 
 llm:
-  provider: hermes            # primary brain: Hermes Agent API (local Ollama behind it)
-  model: gpt-oss:20b          # used only by the fallback provider
-  api_key_env: ANTHROPIC_API_KEY
-  max_tokens: 220
-  temperature: 0.3
-  history_turns: 12           # fallback provider only
+  provider: opencode         # primary brain: a dedicated OpenCode server
 
-hermes:
-  base_url: http://127.0.0.1:8642   # Hermes Agent API server (loopback)
-  api_key_env: API_SERVER_KEY       # read from ~/.hermes/.env
-  conversation: jarvis-main          # shared voice thread name
-  session_key: jarvis:user:main      # stable long-term memory scope
-  timeout: 240
+opencode:
+  base_url: http://127.0.0.1:4910   # dedicated `opencode serve` (loopback)
+  username: opencode
+  password_env: JARVIS_OPENCODE_PASSWORD   # set in the service unit
+  agent: voice                      # ~/.config/opencode/agent/voice.md
+  session_title: voice
+  timeout: 180
+  poll_interval: 0.35
   # Spoken filler: if the reply has not started within this many seconds of the
   # END OF YOUR SPEECH (STT time is already discounted), speak the next ack_text.
-  # 0 disables. The cue is cancelled the moment real reply audio starts, and is
-  # skipped when the agent answers quickly — but on a 10s+ turn any useful value
-  # will speak on most turns, which is the silence it exists to cover.
+  # 0 disables. The cue is cancelled the moment real reply audio starts.
   ack_after_seconds: 2.0
   ack_texts: ["On it.", "Still working.", "Almost there."]
-  # Startup warm-up of the local LLM server so the first voice turn after a
-  # service start never pays the model load (only meaningful when the brain
-  # hosts the model); override the model if your llmproxy serves something else.
-  llm_warm_url: "http://127.0.0.1:11440/v1/chat/completions"
-  llm_warm_model: "gpt-oss:20b"
-  fallback_provider: anthropic
-  instructions: >
-    You are speaking aloud through a voice pipeline. Replies are converted
-    to speech, so use plain conversational prose only: no markdown, no lists,
-    no code blocks. Default to one to three short sentences unless asked for
-    more detail. Speak numbers, dates, times and phone numbers as natural
-    spoken words. Never speak secrets, API keys, or passwords aloud.
-    Tool discipline: you are on a live voice channel. The person is waiting
-    in real time, and every tool round-trip is silence on the panel. Use
-    tools ONLY when the request genuinely needs house or system state, or
-    performs an action (devices, files, schedules). For greetings, small
-    talk, arithmetic you can do mentally, and general-knowledge questions,
-    answer directly from the conversation and do not run any tool.
 
 stt:
   model: small.en           # LOCAL faster-whisper model (downloads on first use)
@@ -78,7 +55,7 @@ server:
     target: http://127.0.0.1:9119
 
 security:
-  hud_token_env: JARVIS_HUD_TOKEN   # set in ~/.hermes/.env; unset = auth disabled
+  hud_token_env: JARVIS_HUD_TOKEN   # set in the service unit env; unset = auth disabled
   extra_origin_hosts: []            # e.g. ["192.0.2.60"] if you open the HUD by raw IP
 
 voice:
@@ -95,9 +72,3 @@ voice:
   # The FIRST chunk uses a smaller floor so the reply's opening words play
   # immediately; the rest of the reply still respects min_chunk_chars.
   first_chunk_chars: 24
-
-persona:                     # used only by the anthropic fallback path
-  system_prompt: >
-    You are the spoken interface for the household's personal agent — a dry,
-    calm, precise British butler called JARVIS. Default to one to three short
-    sentences. Never speak secrets aloud.

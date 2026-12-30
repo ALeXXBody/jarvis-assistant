@@ -54,3 +54,6 @@ vendor/*.zip
 # untracked PlatformIO override that carries your actual host address).
 .private/
 platformio.local.ini
+
+# Local runtime config (real values); the published copy is bridge/server.yaml
+bridge/config/

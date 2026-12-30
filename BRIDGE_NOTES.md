@@ -1,20 +1,32 @@
-# JARVIS — Voice Bridge (jarvis_ai) Deployment Notes
+# JARVIS — Voice Bridge Deployment Notes
 
-Live on the assistant host (`192.0.2.10`). Adapter of `eadmin2/jarvis_ai`
-(`/opt/jarvis/jarvis_ai`) — satellite protocol + browser HUD, brain = Hermes.
+Live on the NAS host (`192.0.2.20`). Brain = **OpenCode** (`opencode serve`),
+not Hermes — the Hermes/llmproxy/ollama stack on `192.0.2.10` was decommissioned
+on 2026-12-30 (archive: `/root/brain-archive-2026-12-30.tgz` there).
 
 ## Services (all systemd, enabled at boot)
 
 | Service | Port | Binary | Purpose |
 |---|---|---|---|
-| `ollama` | 127.0.0.1:11434 | system | gpt-oss:20b, 64K ctx (drop-in in `/etc/systemd/system/ollama.service.d/`) |
-| `llmproxy` | 127.0.0.1:11440 | `/usr/bin/python3 /opt/jarvis/llmproxy.py 11440` | forces `reasoning_effort:none`/`think:false`; logs `/var/log/llmproxy.log` |
-| `hermes-gateway` | 127.0.0.1:8642 | `/root/.local/bin/hermes gateway run` | Hermes API server (Bearer `API_SERVER_KEY` from `/root/.hermes/.env`) |
-| `jarvis-voice` | 0.0.0.0:8765 | `/opt/jarvis/venv/bin/python3 server.py` (cwd `/opt/jarvis/jarvis_ai/server`) | voice WS `/ws` + HUD |
+| `opencode-voice` | 127.0.0.1:4910 | `opencode serve --hostname 127.0.0.1 --port 4910` (HOME=/home/truenas_admin) | OpenCode API for the voice brain; agents incl. `voice` (`~/.config/opencode/agent/voice.md`); auth `opencode:<OPENCODE_SERVER_PASSWORD>` |
+| `jarvis-voice` | 0.0.0.0:8765 | `/opt/jarvis/venv/bin/python3 server.py` (cwd `/opt/jarvis/jarvis_ai/server`) | voice WS `/ws` + HUD; brain client inside |
 
-Key files: `/opt/jarvis/venv` (deps: faster-whisper, piper-tts, fastapi, uvicorn,
-anthropic, …), `/opt/jarvis/voices/en_GB-alan-medium.onnx` (+`.json`),
-`/opt/jarvis/jarvis_ai/server/config/server.yaml`, `~/.hermes/SOUL.md`.
+Shared env file: `/opt/jarvis/jarvis.env` (`JARVIS_OPENCODE_PASSWORD` +
+`OPENCODE_SERVER_PASSWORD`, both the same value, chmod 600).
+
+Key files: `/opt/jarvis/venv` (faster-whisper, piper-tts, fastapi, uvicorn, websockets),
+`/opt/jarvis/voices/en_GB-alan-medium.onnx` (+`.json`),
+`/opt/jarvis/jarvis_ai/server/config/server.yaml` (source of truth: repo `bridge/server.yaml`),
+`/opt/jarvis/voice-brain/AGENTS.md` (lean workspace AGENTS.md for the serve).
+
+OpenCode API notes (v2.6.4, verified):
+- routes live under **`/api/...`** (`/api/session`, `/api/session/{id}/prompt`, `/api/session/{id}/message`, `/api/agent`)
+- `POST /api/session/{id}/agent` binds an agent (204) — **the agent must exist in the
+  serve's config tree, else the session silently stops running turns** (204 ≠ success)
+- `prompt_async` does NOT exist in this build; `POST /api/session/{id}/prompt` returns
+  immediately with the user message; stream by **polling** `/api/session/{id}/message`
+  (~0.35 s) — `/api/event` does not carry text parts on this build
+- the assistant message carries `time.firstToken/streamed/completed` and token counts
 
 ## Satellite WS contract — `ws://192.0.2.10:8765/ws`
 
@@ -26,22 +38,25 @@ Server → client: `status`, `partial_transcript`, `transcript`, `run_started{ru
 `agent_status{thinking|tool_use|speaking|stopped}`, `approval_request`, `error`,
 `done{timing}` + **binary int16 PCM @16 kHz mono** TTS audio.
 
-Test harness: `/opt/jarvis/jarvis_ai/server/scripts/ws_e2e_test.py <16k-mono.wav> <conversation> --realtime`
+Test harness: probe scripts in this repo (`bridge/tests/probe_audio_timing.py`) or the inline `ws_probe.py` used on the NAS.
 
-## Latency tuning (68 s → ≈5 s steady state)
+## Latency tuning (current, measured on this host)
 
-- `agent.reasoning_effort: "none"` in `/root/.hermes/config.yaml` (kills gpt-oss thinking; ~8 tps gen remains).
-- `llmproxy` forces reasoning off at the transport (Hermes doesn't send reasoning controls to local Ollama).
-- `auxiliary.title_generation.enabled: false` + `model_upgrade_enabled: false` (was a hidden 30 s/session tax).
-- `kanban.review_dispatch: false` (stops background review agents).
-- Steady state: ~9.7k-token prompt prefix-caches in Ollama → prefill ~0.7 s; gen 3–8 s.
-- First turn after idle: ~23 s tail prefill. Tool loops (agentic turns): 60–120 s — tuning lever for later
-  (fast small model for voice, big model escalation, or real Home Assistant toolset).
+- Voice brain = opencode `voice` agent on the default online model
+  (`opencode-go/glm-5.3-flash`). Measured full e2e (panel-shaped WAV, real WS):
+  STT 2.8–2.9 s, LLM TTFT 1.4–1.8 s, first TTS audio ~0.12 s after text,
+  **end-of-speech → first audio ≈ 4.3–4.9 s**.
+- The spoken ack (2.0 s after end-of-speech) covers tool-heavy turns; with
+  unbound-fast replies it is cancelled before it starts.
+- TODO (ledger P5-b): pin the voice agent to a local model
+  (`ollama/qwen3-fast`) — the agent frontmatter model pin did not load under
+  `opencode serve` (turns died when pinned; the agent runs unpinned today).
+  Reintroduce the ollama warm ping when that lands.
 
 ## Streaming & spoken-ack tuning (this repo's `bridge/server.py`)
 
 Two knobs shape how a reply reaches the ear. Both are in `config/server.yaml`
-(`voice:` / `hermes:` blocks) and both degrade to the old behaviour if unset.
+(`voice:` / `opencode:` blocks) and both degrade to the old behaviour if unset.
 
 - **`voice.min_chunk_chars`** (default `60`) — the reply is synthesized in
   clauses, not whole sentences. A chunk always ends at `.!?`; it may also end at
@@ -50,7 +65,7 @@ Two knobs shape how a reply reaches the ear. Both are in `config/server.yaml`
   for its full stop costs a second of silence before any audio. Every chunk pays
   Piper's startup, so going much below ~40 makes the reply choppy and no faster
   overall. `0` restores full-sentence-only splitting.
-- **`hermes.ack_after_seconds`** (default `0` = off, live = `2.0`) +
+- **`opencode.ack_after_seconds`** (default `0` = off, live = `2.0`) +
   **`ack_texts`** — if the reply has not started within this many seconds of the
   **end of your speech**, speak the next ack text as filler (rotating through the
   list across turns). The reference point is the last word, *not* the transcript:
@@ -131,11 +146,10 @@ and restart `jarvis-voice`; the ack stays off until `ack_after_seconds > 0`.
 
 ## Restart order / recovery
 
-1. `systemctl start ollama` → wait for `ollama ps` (gpt-oss loaded).
-2. `llmproxy` (auto-starts with ollama via `After=`); sanity: `curl -s -m 5 http://127.0.0.1:11440/v1/models`.
-3. `hermes-gateway`; sanity: `curl -s -H "Authorization: Bearer $API_SERVER_KEY" http://127.0.0.1:8642/v1/models`.
-4. `jarvis-voice`; sanity: ws_e2e_test with `/tmp/piper-test.wav`.
+1. `systemctl start opencode-voice`; sanity: `curl -su opencode:$(grep OPENCODE_SERVER_PASSWORD /opt/jarvis/jarvis.env | cut -d= -f2) http://127.0.0.1:4910/api/agent` — must list `voice`.
+2. `systemctl start jarvis-voice`; sanity: `curl -s http://127.0.0.1:8765/api/usage`.
+3. e2e: play a 16 kHz mono WAV into `ws://127.0.0.1:8765/ws` (see probe) and expect
+   transcript → speaking → audio bytes.
+4. Panel brain URL must point at this host: `ws://192.0.2.20:8765/ws`
+   (setup sheet or console `srv` command; persisted in NVS).
 
-If a turn is mysteriously slow again: check `journalctl -u hermes-gateway` for `Auxiliary ... timed out`,
-and `/var/log/llmproxy.log` for chat-completion timings; re-verify prefix caching in
-`journalctl -u ollama` (`cached n_tokens ≈ total`).

@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Hermes LAN voice pipeline server (v3 — sessions, stop, approvals, partials).
+"""JARVIS LAN voice pipeline server (v4 — OpenCode brain).
 
 WebSocket protocol (client → server):
   {"type":"start", "sample_rate":16000, "format":"pcm_s16le", "channels":1,
-   "conversation": "jarvis-main"?}          begin a turn (mid-turn = barge-in)
+   "conversation": "..."}                   begin a turn (mid-turn = barge-in)
   <binary int16 16 kHz mono PCM chunks>
   {"type":"stop"}                            end of speech, process turn
   {"type":"stop_run"}                        halt the running agent turn
-  {"type":"approval_decision", "run_id":..., "approval_id":..., "decision":"allow"|"deny"}
+  {"type":"approval_decision", ...}          legacy, accepted and ignored
 
 Server → client JSON events:
   status, transcript, partial_transcript, agent_status{thinking|tool_use|speaking},
-  run_started{run_id}, approval_request{...}, error, done{timing}
+  run_started{run_id}, error, done{timing}
 plus binary 16 kHz mono int16 PCM TTS audio.
 
-Brain: Hermes Agent API server via the Sessions API (/api/sessions/{id}/chat/stream),
-which provides persistent conversation memory, run ids (stoppable), tool events,
-and approval events. Falls back to direct Anthropic ("basic mode") if unreachable.
+Brain: a dedicated OpenCode server (`opencode serve`, see systemd
+opencode-voice.service). One persistent voice session; the panel's words are
+prompts, the reply streams back through the same chunker -> Piper -> PCM path.
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ import requests
 import uvicorn
 import yaml
 import numpy as np
-from anthropic import Anthropic
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -75,7 +74,7 @@ def _resample_22050_to_16000(raw: bytes) -> bytes:
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config" / "server.yaml"
 LOG_PATH = ROOT / "logs" / "latency.jsonl"
-STATE_PATH = ROOT / "logs" / "hermes_sessions.json"
+STATE_PATH = ROOT / "logs" / "opencode_session.json"
 USAGE_PATH = ROOT / "logs" / "usage_stats.json"
 _USAGE_LOCK = threading.Lock()
 
@@ -111,7 +110,7 @@ def read_usage() -> dict:
         except Exception:
             data = {"total": {}, "days": {}}
     return {"total": data.get("total", {}), "today": data.get("days", {}).get(_today(), {})}
-ENV_PATHS = [Path.home() / ".hermes" / ".env", ROOT / ".env"]
+ENV_PATHS = [ROOT / ".env"]
 # TTS streaming chunker (see VoicePipelineServer._extract_complete_sentences).
 # A chunk always ends at a strong terminator; it may also end at a weak one
 # once it is long enough. That keeps a long agent sentence from being held back
@@ -200,126 +199,153 @@ class TurnTiming:
         return round(end - start, 4)
 
 
-# ===================================================================== Hermes
+# ================================================================ OpenCode
 
 
-class HermesAPI:
-    """Thin client for the Hermes Agent API server (sessions, runs, approvals)."""
+class OpenCodeBrain:
+    """Client for a dedicated OpenCode server (`opencode serve`).
+
+    One persistent voice session: the panel's transcript is the prompt, the
+    assistant's text streams back. The turn lifecycle is polled (this build's
+    /api/event does not carry text parts), which combined with the clause
+    chunker still lands first audio quickly.
+    """
 
     def __init__(self, cfg: dict):
-        self.cfg = cfg.get("hermes") or {}
+        c = cfg.get("opencode") or {}
+        self.base = (c.get("base_url") or "http://127.0.0.1:4910").rstrip("/")
+        self.user = c.get("username", "opencode")
+        self.password_env = c.get("password_env", "JARVIS_OPENCODE_PASSWORD")
+        self.agent = c.get("agent", "voice")
+        self.title = c.get("session_title", "voice")
+        self.timeout = float(c.get("timeout", 180))
+        self.poll_s = float(c.get("poll_interval", 0.35))
+        self._session_id: str | None = None
 
-    @property
-    def base(self) -> str:
-        return (self.cfg.get("base_url") or "http://127.0.0.1:8642").rstrip("/")
+    # ---- auth / plumbing -------------------------------------------------
+    def _auth(self) -> tuple[str, str]:
+        pw = os.environ.get(self.password_env, "")
+        if not pw:
+            raise RuntimeError(f"{self.password_env} not set (OpenCode server password)")
+        return self.user, pw
 
-    def headers(self) -> dict:
-        key = os.environ.get(self.cfg.get("api_key_env", "API_SERVER_KEY"), "")
-        if not key:
-            raise RuntimeError("Hermes API key not found in environment")
-        h = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-        if self.cfg.get("session_key"):
-            h["X-Hermes-Session-Key"] = self.cfg["session_key"]
-        return h
+    def _url(self, path: str) -> str:
+        return f"{self.base}/api{path}"
 
-    # ---- persistent named sessions ----
-    def _load_state(self) -> dict:
+    # ---- persistent voice session ---------------------------------------
+    def _load_saved(self) -> str | None:
         try:
-            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            return json.loads(STATE_PATH.read_text(encoding="utf-8")).get("session_id")
         except Exception:
-            return {}
+            return None
 
-    def _save_state(self, state: dict) -> None:
+    def _save_session(self, sid: str) -> None:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        STATE_PATH.write_text(json.dumps(state), encoding="utf-8")
+        STATE_PATH.write_text(json.dumps({"session_id": sid}), encoding="utf-8")
 
-    def get_session_id(self, name: str, force_new: bool = False) -> str:
-        state = self._load_state()
-        sid = state.get(name)
-        if sid and not force_new:
-            return sid
-        r = requests.post(f"{self.base}/api/sessions", headers=self.headers(),
-                          json={"title": name}, timeout=15)
+    def session_id(self) -> str:
+        if self._session_id:
+            return self._session_id
+        saved = self._load_saved()
+        if saved:
+            r = requests.get(self._url(f"/session/{saved}"),
+                             auth=self._auth(), timeout=10)
+            if r.status_code == 200:
+                self._session_id = saved
+                print(f"OpenCode session reused: {saved}", flush=True)
+                return saved
+        r = requests.post(self._url("/session"), auth=self._auth(),
+                          json={"title": self.title}, timeout=15)
         r.raise_for_status()
-        data = r.json()
-        sid = (data.get("session") or data).get("id")
-        state[name] = sid
-        self._save_state(state)
-        print(f"Created Hermes session '{name}' -> {sid}", flush=True)
+        sid = r.json()["data"]["id"]
+        # Bind the session to the voice agent so every turn speaks in style.
+        requests.post(self._url(f"/session/{sid}/agent"), auth=self._auth(),
+                      json={"agent": self.agent}, timeout=10)
+        self._session_id = sid
+        self._save_session(sid)
+        print(f"OpenCode session created: {sid} (agent={self.agent})", flush=True)
         return sid
 
-    def stop_run(self, run_id: str) -> dict:
-        r = requests.post(f"{self.base}/v1/runs/{run_id}/stop", headers=self.headers(), timeout=15)
-        return {"status_code": r.status_code, "body": r.text[:300]}
+    def abort(self) -> dict:
+        """Barge-in: stop whatever the voice session is running."""
+        if not self._session_id:
+            return {"status_code": 0}
+        r = requests.post(self._url(f"/session/{self._session_id}/abort"),
+                          auth=self._auth(), timeout=10)
+        return {"status_code": r.status_code}
 
-    def post_approval(self, run_id: str, body: dict) -> dict:
-        r = requests.post(f"{self.base}/v1/runs/{run_id}/approval", headers=self.headers(),
-                          json=body, timeout=15)
-        return {"status_code": r.status_code, "body": r.text[:300]}
+    # ---- one turn ---------------------------------------------------------
+    def chat_stream(self, transcript: str, timing: TurnTiming) -> Iterator[tuple[str, str]]:
+        """Yield ("run"|"text"|"tool"|"final", value) for one voice turn."""
+        sid = self.session_id()
+        # The panel's run id = the opencode session (barge-in aborts by session).
+        yield ("run", sid)
+        t0 = time.time()
+        r = requests.post(self._url(f"/session/{sid}/prompt"), auth=self._auth(),
+                          json={"text": transcript}, timeout=(10, 30))
+        if r.status_code >= 400:
+            raise RuntimeError(f"OpenCode prompt HTTP {r.status_code}: {r.text[:200]}")
+        prompt_msg_id = (r.json().get("data") or {}).get("id")
 
-    def chat_stream_events(self, session_id: str, input_text: str, timeout: float) -> Iterator[tuple[str, str]]:
-        """Yield ("run"|"text"|"tool"|"approval"|"final", value) from a session turn."""
-        resp = requests.post(
-            f"{self.base}/api/sessions/{session_id}/chat/stream",
-            headers={**self.headers(), "Accept": "text/event-stream"},
-            json={"input": input_text}, stream=True, timeout=(10, timeout),
-        )
-        if resp.status_code >= 400:
-            resp.close()
-            raise RuntimeError(f"Hermes session chat HTTP {resp.status_code}: {resp.text[:300]}")
-        resp.encoding = "utf-8"  # SSE has no charset header; requests would assume latin-1 (mojibake)
-        try:
-            yield from self._parse_sse(resp)
-        finally:
-            resp.close()  # leaked FDs killed the server once (launchd limit is tiny)
-
-    @staticmethod
-    def _parse_sse(resp) -> Iterator[tuple[str, str]]:
-        event_name = ""
-        for raw in resp.iter_lines(decode_unicode=True):
-            if raw is None:
+        last_text_len = 0
+        seen_tools: set[str] = set()
+        deadline = time.time() + self.timeout
+        while time.time() < deadline:
+            time.sleep(self.poll_s)
+            r = requests.get(self._url(f"/session/{sid}/message"),
+                             auth=self._auth(), timeout=15)
+            if r.status_code != 200:
                 continue
-            if raw.startswith("event: "):
-                event_name = raw[7:].strip()
+            items = (r.json().get("data") or [])
+            # items are newest-first; find our user prompt and what followed.
+            assistant = None
+            if prompt_msg_id:
+                for i, it in enumerate(items):
+                    if it.get("id") == prompt_msg_id:
+                        for cand in items[:i]:
+                            if cand.get("type") == "assistant":
+                                assistant = cand
+                                break
+                        break
+                else:
+                    continue  # prompt not in the list yet
+            if assistant is None:
                 continue
-            if not raw.startswith("data: "):
-                continue
-            data_text = raw[6:].strip()
-            try:
-                data = json.loads(data_text)
-            except json.JSONDecodeError:
-                continue
-            ev = event_name or data.get("event", "")
-            if ev == "run.started":
-                yield ("run", data.get("run_id") or "")
-            elif ev == "assistant.delta":
-                d = data.get("delta") or ""
-                if d:
-                    yield ("text", d)
-            elif ev == "tool.started":
-                name = data.get("tool_name") or "tool"
-                if name.startswith("_"):
-                    continue  # internal pseudo-tools like _thinking
-                yield ("tool", json.dumps({"name": name, "preview": (data.get("preview") or "")[:200]}))
-            elif "approval" in ev:
-                yield ("approval", json.dumps(data)[:2000])
-            elif ev == "assistant.completed":
-                yield ("final", json.dumps({
-                    "content": data.get("content") or "",
-                    "interrupted": bool(data.get("interrupted")),
-                }))
-            elif ev in ("run.failed", "error"):
-                raise RuntimeError(f"Hermes stream error: {data_text[:300]}")
-            elif ev == "run.completed":
-                usage = data.get("usage") or {}
-                if usage:
+            for c in assistant.get("content") or []:
+                if c.get("type") == "tool" and c.get("tool"):
+                    name = str(c.get("tool"))
+                    if name not in seen_tools:
+                        seen_tools.add(name)
+                        state = (c.get("state") or {})
+                        if (state.get("status") or "") in ("running", "pending"):
+                            yield ("tool", json.dumps(
+                                {"name": name, "preview": str(state.get("title", ""))[:200]}))
+            texts = [c.get("text", "") for c in assistant.get("content") or []
+                     if c.get("type") == "text"]
+            joined = "".join(texts)
+            if len(joined) > last_text_len and timing:
+                if timing.llm_first_token_monotonic is None:
+                    timing.llm_first_token_monotonic = time.perf_counter()
+                yield ("text", joined[last_text_len:])
+                last_text_len = len(joined)
+            if assistant.get("finish"):
+                timing.llm_provider = "opencode"
+                timing.llm_model = f"{(assistant.get('model') or {}).get('providerID', '')}/{(assistant.get('model') or {}).get('id', '')}"
+                tokens = assistant.get("tokens") or {}
+                try:
                     record_usage(
-                        llm_in=int(usage.get("input_tokens") or 0),
-                        llm_out=int(usage.get("output_tokens") or 0),
+                        llm_in=int(tokens.get("input") or 0),
+                        llm_out=int(tokens.get("output") or 0),
                         turns=1,
                     )
-            elif ev == "done":
-                pass  # stream closes after this
+                except Exception:
+                    pass
+                yield ("final", json.dumps({"interrupted": False}))
+                return
+        raise RuntimeError("OpenCode turn timed out")
+
+    def stop_run(self, run_id: str) -> dict:
+        return self.abort()
 
 
 # ==================================================================== Pipeline
@@ -329,7 +355,7 @@ class VoicePipelineServer:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.turn_counter = 0
-        self.hermes = HermesAPI(cfg)
+        self.opencode = OpenCodeBrain(cfg)
         self.stt_lock = asyncio.Lock()
         self.whisper: WhisperModel | None = None
         self._piper_voice: object | None = None
@@ -412,71 +438,13 @@ class VoicePipelineServer:
         self, transcript: str, timing: TurnTiming, conversation: str,
     ) -> Iterator[tuple[str, str]]:
         llm = self.cfg["llm"]
-        provider = llm["provider"]
+        if llm["provider"] != "opencode":
+            raise RuntimeError(f"Unsupported LLM provider: {llm['provider']}")
         timing.llm_start_monotonic = time.perf_counter()
-        if provider == "hermes":
-            try:
-                h = self.cfg.get("hermes") or {}
-                session_id = self.hermes.get_session_id(conversation)
-                gen = self._hermes_turn(session_id, transcript, timing, h, conversation)
-                first = next(gen)
-            except StopIteration:
-                return
-            except Exception as exc:
-                fb = (self.cfg.get("hermes") or {}).get("fallback_provider", "anthropic")
-                print(f"Hermes unavailable ({type(exc).__name__}: {exc}); fallback={fb}", flush=True)
-                timing.errors.append(f"hermes_fallback: {exc}")
-                if not fb:
-                    raise
-                yield ("text", "Agent backend offline. Running in basic mode. ")
-                provider = fb
-            else:
-                yield first
-                yield from gen
-                return
-        timing.llm_provider = provider
-        timing.llm_model = llm["model"]
-        if provider == "anthropic":
-            key = os.environ.get(llm.get("api_key_env", "ANTHROPIC_API_KEY"))
-            if not key:
-                raise RuntimeError("ANTHROPIC_API_KEY not found")
-            client = Anthropic(api_key=key)
-            with client.messages.stream(
-                model=llm["model"],
-                max_tokens=int(llm.get("max_tokens", 220)),
-                temperature=float(llm.get("temperature", 0.3)),
-                system=self.cfg["persona"]["system_prompt"],
-                messages=[{"role": "user", "content": transcript}],
-            ) as stream:
-                for text in stream.text_stream:
-                    if text and timing.llm_first_token_monotonic is None:
-                        timing.llm_first_token_monotonic = time.perf_counter()
-                    yield ("text", text)
-        else:
-            raise RuntimeError(f"Unsupported LLM provider: {provider}")
-
-    def _hermes_turn(
-        self, session_id: str, transcript: str, timing: TurnTiming, h: dict, conversation: str,
-    ) -> Iterator[tuple[str, str]]:
-        timing.llm_provider = "hermes"
-        timing.llm_model = "hermes-agent"
-        timeout = float(h.get("timeout", 240))
-        try:
-            it = self.hermes.chat_stream_events(session_id, transcript, timeout)
-            for kind, value in it:
-                if kind == "text" and timing.llm_first_token_monotonic is None:
-                    timing.llm_first_token_monotonic = time.perf_counter()
-                yield (kind, value)
-        except RuntimeError as exc:
-            # stale session id (e.g. Hermes DB reset) -> recreate once
-            if "404" in str(exc):
-                session_id = self.hermes.get_session_id(conversation, force_new=True)
-                for kind, value in self.hermes.chat_stream_events(session_id, transcript, timeout):
-                    if kind == "text" and timing.llm_first_token_monotonic is None:
-                        timing.llm_first_token_monotonic = time.perf_counter()
-                    yield (kind, value)
-            else:
-                raise
+        for kind, value in self.opencode.chat_stream(transcript, timing):
+            if kind == "text" and timing.llm_first_token_monotonic is None:
+                timing.llm_first_token_monotonic = time.perf_counter()
+            yield (kind, value)
 
     # ------------------------------------------------------------------ TTS
 
@@ -682,7 +650,7 @@ class VoicePipelineServer:
         self, ws: WebSocket, timing: TurnTiming, conn: "ConnState",
     ) -> "asyncio.Task | None":
         """Schedule the "still working on it" cue if the config asks for one."""
-        h = self.cfg.get("hermes") or {}
+        h = self.cfg.get("opencode") or {}
         try:
             delay = float(h.get("ack_after_seconds", 0) or 0)
         except (TypeError, ValueError):
@@ -883,7 +851,7 @@ class VoicePipelineServer:
 
 load_env()
 CFG = load_config()
-HERMES = HermesAPI(CFG)   # lightweight API client - independent of the STT pipeline
+
 PIPELINE: VoicePipelineServer | None = None
 
 
@@ -902,7 +870,7 @@ def get_pipeline() -> VoicePipelineServer:
     return PIPELINE
 
 
-app = FastAPI(title="Hermes Voice Pipeline")
+app = FastAPI(title="JARVIS Voice Pipeline (OpenCode brain)")
 
 
 @app.on_event("startup")
@@ -927,27 +895,10 @@ async def warm_pipeline() -> None:
         except Exception as exc:
             print(f"TTS warm failed (replies will still synthesize): {exc}", flush=True)
 
-        # Keep the local LLM resident while nobody is listening. Without this,
-        # a fresh service start made the user's FIRST sentence pay the model
-        # load (~25-120 s of THINKING) — the exact "stuck on thinking" rage
-        # this pipeline existed to prevent. One tiny no-op chat; harmless if
-        # the LLM host is a different box (the request is best-effort).
-        import urllib.request as _ureq
-        h = (CFG.get("hermes") or {})
-        url = h.get("llm_warm_url") or "http://127.0.0.1:11440/v1/chat/completions"
-        model = h.get("llm_warm_model") or "gpt-oss:20b"
-        try:
-            t0 = time.perf_counter()
-            req = _ureq.Request(
-                url,
-                data=json.dumps({"model": model, "stream": False, "messages":
-                                 [{"role": "user", "content": "OK"}]}).encode(),
-                headers={"Content-Type": "application/json"},
-            )
-            _ureq.urlopen(req, timeout=600).read()
-            print(f"LLM warmed ({time.perf_counter() - t0:.1f}s).", flush=True)
-        except Exception as exc:
-            print(f"LLM warm skipped (first turn may load the model): {exc}", flush=True)
+        # No LLM warm needed with the OpenCode brain: the serve process is
+        # long-lived and the assistant model is warmed by opencode itself.
+        # If the voice agent moves to a local ollama model, reintroduce a
+        # warm ping here (see OPTIMIZATION_LEDGER P5).
 
     asyncio.get_running_loop().create_task(warm())
 
@@ -1004,74 +955,24 @@ ALLOWED_GET_PATHS = {
     "/v1/skills", "/v1/toolsets", "/api/jobs", "/api/sessions",
 }
 
-
-def _proxy_allowed(method: str, path: str) -> bool:
-    if method == "GET":
-        return path in ALLOWED_GET_PATHS or (
-            path.startswith("/api/sessions/") and path.endswith("/messages")
-        )
-    if method == "POST":
-        return path == "/v1/responses"
-    return False
-
-
-@app.api_route("/api/hermes/{path:path}", methods=["GET", "POST"])
-async def hermes_proxy(path: str, request: Request) -> Response:
-    target = "/" + path
-    if not _proxy_allowed(request.method, target):
-        return Response(status_code=403, content="path not allowed")
-    hermes = HERMES
-    body = await request.body()
-    params = dict(request.query_params)
-
-    def do_request() -> requests.Response:
-        return requests.request(
-            request.method, hermes.base + target, params=params,
-            headers=hermes.headers(), data=body if body else None, timeout=300,
-        )
-
-    resp = await asyncio.to_thread(do_request)
-    return Response(content=resp.content, status_code=resp.status_code,
-                    media_type=resp.headers.get("Content-Type", "application/json"))
-
-
 @app.post("/api/chat")
 async def hud_chat(request: Request) -> JSONResponse:
-    """Typed chat from the HUD — same Hermes session as voice."""
+    """Typed chat from the HUD — same OpenCode session as voice."""
     body = await request.json()
     text = (body.get("input") or "").strip()
-    conversation = body.get("conversation") or (CFG.get("hermes") or {}).get("conversation", "jarvis-main")
     if not text:
         return JSONResponse({"error": "empty input"}, status_code=400)
     out: dict = {"text": "", "tools": [], "run_id": None}
 
     def run_sync() -> None:
-        timeout = float((CFG.get("hermes") or {}).get("timeout", 240))
-
-        def consume(sid: str) -> list[str]:
-            parts: list[str] = []
-            for kind, value in HERMES.chat_stream_events(sid, text, timeout):
-                if kind == "text":
-                    parts.append(value)
-                elif kind == "tool":
-                    out["tools"].append(json.loads(value))
-                elif kind == "run":
-                    out["run_id"] = value
-                elif kind == "final":
-                    info = json.loads(value)
-                    if info.get("content"):
-                        parts = [info["content"]]
-            return parts
-
-        try:
-            parts = consume(HERMES.get_session_id(conversation))
-        except RuntimeError as exc:
-            if "404" not in str(exc):
-                raise
-            # stale session id (e.g. profile switch / DB reset) -> recreate once
-            out["tools"].clear()
-            parts = consume(HERMES.get_session_id(conversation, force_new=True))
-        out["text"] = "".join(parts).strip()
+        brain = get_pipeline().opencode
+        for kind, value in brain.chat_stream(text, TurnTiming(turn_id=0)):
+            if kind == "text":
+                out["text"] += value
+            elif kind == "tool":
+                out["tools"].append(json.loads(value))
+            elif kind == "run":
+                out["run_id"] = value
 
     try:
         await asyncio.to_thread(run_sync)
@@ -1150,7 +1051,7 @@ async def summon(request: Request) -> JSONResponse:
 
     Body: {"media": "video"|"iframe"|"image", "src": "...", "title": "...",
            "position": "center"|"left"|"right"}  or  {"action": "dismiss"}
-    Hermes can call this (curl with X-Jarvis-Token) to display media on the HUD.
+    A LAN client with the panel token (X-Jarvis-Token) can display media on the HUD.
     """
     body = await request.json()
     if body.get("action") == "dismiss":
@@ -1239,12 +1140,12 @@ if HUD_DIR.exists():
     app.mount("/hud", StaticFiles(directory=str(HUD_DIR), html=True), name="hud")
 
 
-# ----------------------------------------------- Hermes dashboard TLS proxy
+# ----------------------------------------------- dashboard TLS proxy
 # The HUD (https) cannot iframe the plain-http dashboard (mixed content), so
 # this second app reverse-proxies the entire dashboard over TLS, stripping
 # frame-blocking headers. Served on its own port (see server.dashboard_proxy).
 
-dash_app = FastAPI(title="Hermes Dashboard TLS Proxy")
+dash_app = FastAPI(title="JARVIS Dashboard TLS Proxy")
 _STRIP_HEADERS = {"x-frame-options", "content-security-policy", "content-length",
                   "transfer-encoding", "connection", "content-encoding"}
 
@@ -1401,10 +1302,8 @@ async def _cancel_active_turn(ws: WebSocket, pipeline: VoicePipelineServer, conn
     if stop_remote and run_id and turn_was_active:
         conn.current_run_id = None
         try:
-            res = await asyncio.to_thread(pipeline.hermes.stop_run, run_id)
-            # 404 = session runs not in the runs registry on this Hermes build;
-            # dropping the SSE stream (above) still cuts the turn off.
-            msg = "Run halted." if res["status_code"] in (200, 202, 404) else f"Stop returned {res['status_code']}."
+            res = await asyncio.to_thread(pipeline.opencode.stop_run, run_id)
+            msg = "Run halted." if res.get("status_code") in (0, 200, 202, 204, 404) else f"Stop returned {res.get('status_code')}."
             await ws.send_json({"type": "status", "message": msg})
         except Exception as exc:
             await ws.send_json({"type": "status", "message": f"Stop failed: {exc}"})
@@ -1441,8 +1340,8 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     await ws.accept()
     WS_CLIENTS.add(ws)
     pipeline = get_pipeline()
-    conn = ConnState(conversation=(CFG.get("hermes") or {}).get("conversation", "jarvis-main"))
-    await ws.send_json({"type": "status", "message": "Hermes voice server connected."})
+    conn = ConnState(conversation="voice")
+    await ws.send_json({"type": "status", "message": "OpenCode voice server connected."})
     try:
         while True:
             message = await ws.receive()
@@ -1476,18 +1375,9 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     await _cancel_active_turn(ws, pipeline, conn)
                     await ws.send_json({"type": "agent_status", "state": "stopped"})
                 elif etype == "approval_decision":
-                    run_id = event.get("run_id") or conn.current_run_id
-                    if not run_id:
-                        await ws.send_json({"type": "error", "message": "No run for approval."})
-                        continue
-                    decision = event.get("decision", "deny")
-                    body = {
-                        "decision": decision,
-                        "approved": decision == "allow",
-                        "approval_id": event.get("approval_id"),
-                    }
-                    res = await asyncio.to_thread(pipeline.hermes.post_approval, run_id, body)
-                    await ws.send_json({"type": "status", "message": f"Approval sent ({res['status_code']})."})
+                    # Legacy protocol frame: the OpenCode voice agent does not
+                    # emit approval prompts; acknowledge and move on.
+                    await ws.send_json({"type": "status", "message": "Approval not needed."})
                 else:
                     await ws.send_json({"type": "error", "message": f"Unknown event type: {etype}"})
             elif "bytes" in message and message["bytes"] is not None:
@@ -1512,7 +1402,7 @@ def main() -> int:
     tls_ports = server.get("tls_ports") or ([server["tls_port"]] if server.get("tls_port") else [])
     cert = server.get("tls_cert")
     key = server.get("tls_key")
-    print(f"Starting Hermes voice server on ws://{host}:{port}/ws", flush=True)
+    print(f"Starting JARVIS voice server (OpenCode brain) on ws://{host}:{port}/ws", flush=True)
     if tls_ports and cert and key and (ROOT / cert).exists() and (ROOT / key).exists():
         servers = [uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))]
         for tp in tls_ports:
