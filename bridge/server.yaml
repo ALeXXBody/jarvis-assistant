@@ -18,9 +18,13 @@ opencode:
   ack_texts: ["On it.", "Still working.", "Almost there."]
 
 stt:
-  model: small.en           # LOCAL faster-whisper model (downloads on first use)
+  # base.en + 16 threads measured 0.29 s finalize on this host (small.en with
+  # default threads: 2.9 s AND it garbled "Jarvis" -> "JAVIS"); base.en is both
+  # faster and more accurate for this mic.
+  model: base.en            # LOCAL faster-whisper model (downloads on first use)
   device: cpu
   compute_type: int8
+  cpu_threads: 16
   sample_rate: 16000
   partials: true            # live transcript while speaking
   partial_interval: 1.2     # seconds of new audio between partial passes

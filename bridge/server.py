@@ -387,8 +387,12 @@ class VoicePipelineServer:
                         self.cfg["stt"]["model"],
                         device=self.cfg["stt"].get("device", "cpu"),
                         compute_type=self.cfg["stt"].get("compute_type", "int8"),
+                        cpu_threads=int(self.cfg["stt"].get("cpu_threads", 8)),
                     )
-                    print(f"STT: loaded {self.cfg['stt']['model']}", flush=True)
+                    print(f"STT: loaded {self.cfg['stt']['model']} "
+                          f"({self.cfg['stt'].get('device', 'cpu')}, "
+                          f"{self.cfg['stt'].get('compute_type', 'int8')}, "
+                          f"{self.cfg['stt'].get('cpu_threads', 8)} threads)", flush=True)
                 segments, _info = await asyncio.to_thread(
                     self.whisper.transcribe,
                     samples,
