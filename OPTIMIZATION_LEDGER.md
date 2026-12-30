@@ -155,10 +155,12 @@ install for the Open Line build: bootloader/partitions/firmware/srmodels).
 
 ### P7 — on-device OTA: first real on-hardware run, first real bug (Dec 30)
 
-**Release discipline (user-directed, after v0.1.14/15 were never flashed):
-ONE release per hardware-verified hop. Phantom releases were deleted;
-v0.1.16 is the single accumulated hop 0.1.13 -> 0.1.16 and now carries the
-`-sr` fresh-install assets as well.**
+**Release discipline (user-directed): the number follows the hardware
+lineage. Phantom releases were deleted; the single accumulated hop
+0.1.13 -> 0.1.14 carries EVERYTHING (OTA fix, gate, touch, screens, WebUI)
+plus the `-sr` fresh-install assets. The on-device WebUI was folded into
+the same v0.1.14 before any flash — no version is ever published that
+nothing has decided to run.**
 
 Every prior release reached the panel by USB; v0.1.13's reworked OTA ran on
 hardware for the first time and failed with `ESP_ERR_HTTPS_OTA_IN_PROGRESS`

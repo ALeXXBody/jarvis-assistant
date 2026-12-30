@@ -39,13 +39,14 @@
 #include "jarvis_wifi.h"
 #include "jarvis_wake.h"
 #include "jarvis_ota.h"
+#include "jarvis_webui.h"
 
 static const char *TAG = "jarvis";
 
 /* Outcome of each bring-up step; re-reported by the boot report. */
 static struct {
     bool display, touch, led, battery, ui, audio, ws, wifi, wake;
-    bool psram, ota;
+    bool psram, ota, webui;
 } s_boot;
 
 /* Log-and-continue bring-up: log failures, record outcome. */
@@ -185,6 +186,12 @@ void app_main(void)
      * rollback. Then run one background update check (no-op if no URL). */
     jarvis_ota_mark_valid();
     jarvis_ota_autocheck_start();
+
+    /* --- on-device WebUI: the panel hosts its own console ----------------- */
+    /* http://jarvis-panel.local/ — state, log tail, wifi, volume, Open Line,
+     * OTA check, reboot. Starts unconditionally; reachable once the STA has
+     * an IP. */
+    try_log("webui", jarvis_webui_start(), &s_boot.webui);
 
     /* app_main may return; all work runs in the tasks above. */
 }

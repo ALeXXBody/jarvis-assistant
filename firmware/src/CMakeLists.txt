@@ -12,6 +12,7 @@ set(jarvis_srcs
     "jarvis_wifi.c"
     "jarvis_wake.c"
     "jarvis_ota.c"
+    "jarvis_webui.c"
 )
 
 set(jarvis_requires
@@ -31,6 +32,8 @@ set(jarvis_requires
     json
     esp_https_ota
     esp_http_client
+    esp_http_server
+    espressif__mdns
     app_update
     esp_app_format
     mbedtls

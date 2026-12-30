@@ -48,6 +48,8 @@ dependencies:
   # libs (SpeechFeatureBase vtable). 3.3.14 is the field-proven pairing
   # (the December build resolved exactly this). Also gated, so the default
   # build still never downloads esp-dl.
+  # LAN service discovery for the on-device WebUI (jarvis-panel.local).
+  espressif/mdns: "1.16.1"
   espressif/esp-dl:
     version: "3.3.14"
     matches:
