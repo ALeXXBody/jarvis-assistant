@@ -153,6 +153,22 @@ product; touch reliability and hands-free are part of it, not side notes.
 Release: v0.1.15 — default assets (OTA) + `-sr` suffixed assets (fresh USB
 install for the Open Line build: bootloader/partitions/firmware/srmodels).
 
+### P7 — on-device OTA: first real on-hardware run, first real bug (Dec 30)
+
+Every prior release reached the panel by USB; v0.1.13's reworked OTA ran on
+hardware for the first time and failed with `ESP_ERR_HTTPS_OTA_IN_PROGRESS`
+~60 ms after begin. Root cause (read from the IDF source, not guessed): the
+error is a **"call perform() again"** continuation code — the CDN (GitHub
+Pages) closes the stream mid-file and esp_https_ota resumes it with a Range
+request. The first implementation called `esp_https_ota_perform()` once and
+treated the resume signal as fatal.
+
+| # | item | status |
+|---|---|---|
+| A | perform-loop to completion (canonical IDF pattern) + 120 s wall guard | **done** v0.1.16 |
+| B | ota task stack 10 -> 20 KB (TLS + streaming; the ui_scan lesson) | **done** v0.1.16 |
+| C | server side verified first: Pages serves the exact release bytes (md5 match) | done |
+
 ### P4 — panel UX polish (after P2)
 
 Interrupt-detection misfires (the "speaking → idle 187 ms" flips), status

@@ -11,6 +11,7 @@
 
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "esp_app_desc.h"
 #include "esp_ota_ops.h"
 #include "esp_http_client.h"
@@ -139,7 +140,22 @@ static void ota_task(void *arg)
 
     ESP_LOGW(TAG, "updating %s -> %s from %s", running, inc.version, img_url);
     jarvis_state_status("Updating firmware...");
+
+    /* perform() must be LOOPED until the data is complete. It also returns
+     * ESP_ERR_HTTPS_OTA_IN_PROGRESS when the CDN closed the stream and the
+     * library resumed with a Range request (GitHub Pages does exactly that)
+     * - that is a "call again", not a failure. The first release of this
+     * flow performed once and treated the resume as fatal.             */
+    int64_t deadline_us = esp_timer_get_time() + (int64_t)120 * 1000000;
     err = esp_https_ota_perform(h);
+    while ((err == ESP_OK || err == ESP_ERR_HTTPS_OTA_IN_PROGRESS) &&
+           !esp_https_ota_is_complete_data_received(h)) {
+        if (esp_timer_get_time() > deadline_us) {
+            err = ESP_ERR_TIMEOUT;
+            break;
+        }
+        err = esp_https_ota_perform(h);
+    }
     if (err == ESP_OK && esp_https_ota_is_complete_data_received(h)) {
         err = esp_https_ota_finish(h);
         if (err == ESP_ERR_OTA_VALIDATE_FAILED) {
@@ -213,7 +229,7 @@ bool jarvis_ota_check_async(void)
     s_busy = true;
     taskEXIT_CRITICAL(&s_mux);
 
-    if (xTaskCreate(ota_task, "jarvis_ota", 10240, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(ota_task, "jarvis_ota", 20480, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "could not start OTA task");
         taskENTER_CRITICAL(&s_mux);
         s_busy = false;
