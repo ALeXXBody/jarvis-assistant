@@ -14,6 +14,7 @@ permissions:
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 concurrency:
   group: pages
