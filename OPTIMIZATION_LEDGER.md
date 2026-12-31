@@ -190,6 +190,22 @@ build (PROJECT_VER caching) - fullclean the SR build dir for release
 stamps; the first v0.1.15 -sr artifact carried a git-describe descriptor
 and was caught and replaced before anyone touched it.
 
+### P9 — v0.1.15's second crash + the silent 3.1.0 drift (Dec 31)
+
+The first v0.1.15 (built before the httpd-stack fix reached the panel)
+crashed on every WebUI open — stack bounds still 4080 (httpd task).
+AND the boot log exposed a silent drift: `host=3.1.0` — the `^3.0.9`
+range let the resolver move esp_hosted past the field-verified 3.0.9.
+
+| # | item | status |
+|---|---|---|
+| A | httpd task stack 4 KB -> 16 KB (field-confirmed panic; RA/MEPC identical across two boards' logs) | **done** v0.1.16 |
+| B | esp_hosted pinned EXACTLY 3.0.9 (registry rule updated: pins go exact for radio-path components) | **done** v0.1.16 |
+| C | the crash fires at got-ip when a browser tab polls /api/state — any httpd request risked it | **done** (same fix) |
+
+Release: v0.1.16 (OTA from the running broken 0.1.15; no cable; NVS
+preserved by the OTA path).
+
 ### P4 — panel UX polish (after P2)
 
 Interrupt-detection misfires (the "speaking → idle 187 ms" flips), status

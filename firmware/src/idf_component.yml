@@ -26,7 +26,7 @@ dependencies:
   # "radio unavailable", esp_wifi_init never came up. Do not move this pin
   # to 2.x. Requires the matching CONFIG_ESP_HOSTED_* block in
   # sdkconfig.defaults.
-  espressif/esp_hosted: "^3.0.9"
+  espressif/esp_hosted: "3.0.9"
   # Routes the standard esp_wifi_* API to the on-board C6 over ESP-Hosted.
   # Without it CONFIG_ESP_WIFI_REMOTE_ENABLED does not exist and Wi-Fi is
   # compiled out ("radio unavailable" on the setup sheet).

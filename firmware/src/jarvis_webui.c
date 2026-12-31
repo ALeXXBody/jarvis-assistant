@@ -407,6 +407,12 @@ esp_err_t jarvis_webui_start(void)
     s_log_prev = esp_log_set_vprintf(log_capture_vprintf);
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    /* The default 4 KB httpd stack is not survivable for these handlers:
+     * h_state copies a ~1.5 KB state snapshot + settings + wifi info and
+     * formats a JSON body on it - the field-confirmed crash was a stack
+     * protection fault in the httpd task the moment the WebUI was opened
+     * (stack bounds were exactly 4096). 16 KB covers every handler.      */
+    cfg.stack_size = 16384;
     cfg.max_uri_handlers = 10;
     esp_err_t e = httpd_start(&s_httpd, &cfg);
     if (e != ESP_OK) {
