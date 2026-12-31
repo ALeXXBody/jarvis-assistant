@@ -367,6 +367,47 @@ boot can read the dead boot's trail, skip the fatal stage and come up reachable;
 if the fatal stage is one that cannot be skipped, `jarvis_diag_init()` puts the
 previous image back in the boot slot and reboots into it.
 
+**0.1.23 also rolled back to 0.1.17.** Since its `mark_valid` is the second
+statement of `app_main`, the only reading left is that **the new boot dies
+before `app_main` runs** — in the bootloader / early startup, which OTA never
+replaces.
+
+Control experiment (v0.1.24, branch `control-0124`): `firmware/src` byte-identical
+to `86655a6` (`git diff --stat 86655a6..HEAD -- firmware/src` empty), only the
+version stamp changed. **It was installed and died exactly like every other
+build.** So the crash is not in the application code at all.
+
+Artifact comparison (this is what localises it):
+- `partitions.bin` v0.1.16 vs v0.1.24: **identical** — nvs@0xa000, otadata@0x10000,
+  phy_init@0x12000, ota_0@0x20000, ota_1@0x3f0000, assets@0x7c0000.
+- `bootloader.bin` differs by **37-39 bytes out of 24992** across every release
+  (build stamp + trailing validation hash) — functionally the same code.
+- `firmware.bin` v0.1.16 vs control: same IDF **5.5.5**, same entry `0x4ff21bf6`,
+  same 8 segments, same DIO/80m/16MB. Only segment 4 is 8 bytes longer — the app
+  version string (`0.1.16-…-g86655a6` → `0.1.24`). The images are the same build.
+
+Conclusion: an image that is the same build as one the panel has already run
+boots fine from `ota_0` (where the browser flashed it) and dies before
+`app_main` when entered from `ota_1` (where OTA put it). The thing that changed
+underneath is **not OTA-writable**: the bootloader / partition-table / otadata
+state on flash. And that state was last written by the **browser flash of
+v0.1.17 — the phantom LVGL build whose `sdkconfig` was never committed**. Its
+bootloader therefore has unknown settings (PSRAM/flash config are the ones that
+run before `app_main`), while its app matched them. Every app we have OTA'd
+since is built from *our* `sdkconfig` and mismatches that bootloader.
+
+Fix (the one action OTA structurally cannot perform): the installer's
+**"UPDATE — keeps Wi-Fi + brain URL"** button rewrites `bootloader.bin`@0x2000,
+`partitions.bin`@0x9000, `ota_data_initial.bin`@0x10000 and `firmware.bin`@0x20000
+while leaving NVS (Wi-Fi + brain URL) intact. Pages currently serves **v0.1.23**
+(proven 0.1.16 tree + black-box), so that one click both replaces the bootloader
+with a known-good one and leaves breadcrumbs if anything still fails.
+
+Lesson (mechanical): when a byte-identical app reproduces a crash, stop diffing
+application code and diff the **flash artifacts** (`partitions.bin`,
+`bootloader.bin`, image headers) — the fault is then in the layer OTA cannot
+reach, and no amount of source bisecting will find it.
+
 ## Execution order
 
 A → E → C → tool-discipline (P1.5) → D (STT vad + graceful no-speech)
