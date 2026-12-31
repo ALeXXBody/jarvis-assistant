@@ -176,6 +176,16 @@ treated the resume signal as fatal.
 | B | ota task stack 10 -> 20 KB (TLS + streaming; the ui_scan lesson) | **done** v0.1.16 |
 | C | server side verified first: Pages serves the exact release bytes (md5 match) | done |
 
+### P8 — 0.1.14's Wi-Fi-join corruption (the WebUI log hook)
+
+The WebUI's log-capture hook re-used a consumed va_list — UB on every log
+line, corrupting whichever task was logging; the Wi-Fi join path died first
+(no IP, EHOSTUNREACH everywhere). Explains the full 0.1.14 sign set: join
+fine on the pre-WebUI build, dead after. Fixed with va_copy discipline;
+released v0.1.15 (the next number on the hardware lineage: the panel runs
+0.1.14). The fix cannot OTA to the panel (its Wi-Fi is what the bug kills)
+— one browser flash crosses this hop, then OTA forever.
+
 ### P4 — panel UX polish (after P2)
 
 Interrupt-detection misfires (the "speaking → idle 187 ms" flips), status

@@ -59,12 +59,22 @@ static void log_ring_append(const char *line, size_t len)
 static int log_capture_vprintf(const char *fmt, va_list args)
 {
     char tmp[512];
+    /* va_copy BEFORE the first consumption: re-using a consumed va_list is
+     * undefined behavior and corrupted whatever task was logging - the
+     * Wi-Fi join path most visibly (0.1.14 could not join with saved
+     * credentials). Capture the ring copy first, then chain the console
+     * print on the COPY.                                          */
+    va_list copy;
+    va_copy(copy, args);
+    int r = s_log_prev ? s_log_prev(fmt, copy) : vprintf(fmt, copy);
+    va_end(copy);
+
     int n = vsnprintf(tmp, sizeof(tmp), fmt, args);
     if (n > 0) {
         log_ring_append(tmp, (size_t)(n > (int)sizeof(tmp) - 1
                                       ? (int)sizeof(tmp) - 1 : n));
     }
-    return s_log_prev ? s_log_prev(fmt, args) : vprintf(fmt, args);
+    return r;
 }
 
 /* ---- state JSON ---------------------------------------------------------- */
