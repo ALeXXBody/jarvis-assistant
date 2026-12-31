@@ -30,6 +30,7 @@
 #include "jarvis_wifi.h"
 #include "jarvis_ws.h"
 #include "jarvis_ota.h"
+#include "jarvis_diag.h"
 #include "freertos/semphr.h"
 
 #include <string.h>
@@ -1583,6 +1584,7 @@ static void ui_task(void *arg)
     (void)arg;
     float t = 0.0f;
     float level = 0.0f;
+    bool first_frame = true;
 
     bg_init();
 
@@ -1604,6 +1606,14 @@ static void ui_task(void *arg)
                 draw_main(fb, &snap, t, level);
             }
             bsp_display_flush(0, 0, SCR_W, SCR_H);
+
+            /* Black-box breadcrumb: the renderer survived one whole frame on
+             * real glass. A trail that stops at "ui" with no "first_frame"
+             * names the very first aurora draw as the killer. */
+            if (first_frame) {
+                first_frame = false;
+                jarvis_diag_stage(DIAG_STAGE_UIFRAME);
+            }
         }
 
         t += 1.0f / JARVIS_UI_FPS;

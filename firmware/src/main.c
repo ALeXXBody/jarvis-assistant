@@ -135,10 +135,6 @@ static void boot_recap_task(void *arg)
 
 void app_main(void)
 {
-    /* Log capture FIRST: /log.txt must hold the whole bring-up, not just
-     * the tail after the WebUI happens to start. */
-    jarvis_webui_log_start();
-
     /* --- NVS (required) --------------------------------------------------- */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -148,8 +144,19 @@ void app_main(void)
         ESP_ERROR_CHECK(err);
     }
 
-    /* Black box: log how the PREVIOUS boot died, then breadcrumb this one. */
+    /* Black box: log how the PREVIOUS boot died, then breadcrumb this one.
+     * This also picks the bring-up mode: SAFE replays the order the panel has
+     * always survived, RISKY is the diagnostic order under test. A boot that
+     * died forces SAFE, so a failed experiment always leaves a panel that
+     * comes back and reports what it saw.                                 */
     jarvis_diag_init();
+    const bool safe = jarvis_diag_safeboot();
+
+    if (!safe) {
+        /* Log capture FIRST: /log.txt holds the whole bring-up, not just the
+         * tail after the WebUI happens to start. */
+        jarvis_webui_log_start();
+    }
 
     jarvis_diag_stage(DIAG_STAGE_BANNER);
     banner();
@@ -166,14 +173,17 @@ void app_main(void)
     jarvis_diag_stage(DIAG_STAGE_NET);
     ESP_ERROR_CHECK(jarvis_net_init());
 
-    /* --- Wi-Fi + WebUI EARLY (observability) ------------------------------ */
-    /* Join first and serve the console before the heavy display/audio bring-
-     * up: if a later stage panics, the panel may still be reachable long
-     * enough to read /log.txt from the dying boot. */
-    jarvis_diag_stage(DIAG_STAGE_WIFI);
-    try_log("wifi", jarvis_wifi_start(cfg->wifi_ssid, cfg->wifi_pass), &s_boot.wifi);
-    jarvis_diag_stage(DIAG_STAGE_WEBUI);
-    try_log("webui", jarvis_webui_start(), &s_boot.webui);
+    if (!safe) {
+        /* --- RISKY order: Wi-Fi + WebUI EARLY (observability) -------------
+         * Join first and serve the console before the heavy display/audio
+         * bring-up: if a later stage panics, the panel may still be reachable
+         * long enough to read /log.txt from the dying boot. */
+        jarvis_diag_stage(DIAG_STAGE_WIFI);
+        try_log("wifi", jarvis_wifi_start(cfg->wifi_ssid, cfg->wifi_pass),
+                &s_boot.wifi);
+        jarvis_diag_stage(DIAG_STAGE_WEBUI);
+        try_log("webui", jarvis_webui_start(), &s_boot.webui);
+    }
 
     /* --- BSP bring-up (non-fatal) ---------------------------------------- */
     jarvis_diag_stage(DIAG_STAGE_DISPLAY);
@@ -196,6 +206,13 @@ void app_main(void)
     /* --- connect to the brain -------------------------------------------- */
     jarvis_diag_stage(DIAG_STAGE_WS);
     try_log("ws", jarvis_ws_start(cfg->server_url), &s_boot.ws);
+
+    if (safe) {
+        /* --- SAFE order: Wi-Fi where it has always run ------------------- */
+        jarvis_diag_stage(DIAG_STAGE_WIFI);
+        try_log("wifi", jarvis_wifi_start(cfg->wifi_ssid, cfg->wifi_pass),
+                &s_boot.wifi);
+    }
 
     /* --- triggers (touch tap + serial console) --------------------------- */
     jarvis_diag_stage(DIAG_STAGE_WAKE);
@@ -227,6 +244,13 @@ void app_main(void)
     jarvis_ota_mark_valid();
     jarvis_diag_stage(DIAG_STAGE_AUTOCHK);
     jarvis_ota_autocheck_start();
+
+    if (safe) {
+        /* --- SAFE order: the on-device WebUI LAST, exactly as it has always
+         * run. Its start installs the log-capture hook. */
+        jarvis_diag_stage(DIAG_STAGE_WEBUI);
+        try_log("webui", jarvis_webui_start(), &s_boot.webui);
+    }
 
     jarvis_diag_stage(DIAG_STAGE_DONE);
     /* app_main may return; all work runs in the tasks above. */
