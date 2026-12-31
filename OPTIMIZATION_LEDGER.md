@@ -356,6 +356,17 @@ Lesson (mechanical): a "baseline" is only a baseline if the diff against the
 anchor commit is empty — verify with `git diff <anchor>..<baseline> -- firmware/src`,
 never by reading revert commit messages.
 
+Update (same day): **0.1.22 was installed and still died** (`updating 0.1.17 ->
+0.1.22`, `Writing to <ota_1> @0x3f0000`, then the same ~5-8 s of silence and a
+return as 0.1.17). So the proven tree plus breadcrumbs reproduces the failure —
+but the observer was the broken part: rollback returned the panel to 0.1.17,
+which has no black-box, so the trail 0.1.22 wrote to NVS was never read.
+**0.1.23** fixes the observer: `jarvis_ota_mark_valid()` moves to the top of
+`app_main` so the panel stays on the probe image across the crash and the next
+boot can read the dead boot's trail, skip the fatal stage and come up reachable;
+if the fatal stage is one that cannot be skipped, `jarvis_diag_init()` puts the
+previous image back in the boot slot and reboots into it.
+
 ## Execution order
 
 A → E → C → tool-discipline (P1.5) → D (STT vad + graceful no-speech)
