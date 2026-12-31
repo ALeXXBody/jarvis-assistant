@@ -135,6 +135,19 @@ static void boot_recap_task(void *arg)
 
 void app_main(void)
 {
+    /* --- confirm THIS image first, before anything that can crash --------
+     * Rollback is decided by the bootloader physically in flash, on the NEXT
+     * reset: an image that dies before it has confirmed itself is eaten and
+     * the panel reappears on the version it came from. That is what has
+     * happened to every OTA image since 0.1.17, and it made the crash
+     * unobservable - the trail the dead boot wrote to NVS was read by the
+     * old image, which has no black box. Confirming here means a boot that
+     * reaches app_main at all sticks, the black box survives into the next
+     * boot, and jarvis_diag names the stage that killed it. A boot that
+     * never reaches app_main still rolls back, so the panel always comes
+     * back reachable on the firmware it had.                              */
+    jarvis_ota_mark_valid();
+
     /* --- NVS (required) --------------------------------------------------- */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -232,16 +245,10 @@ void app_main(void)
     ESP_LOGI(TAG, "boot complete: state=%s server=%s",
              jarvis_state_name(jarvis_state_get()), cfg->server_url);
 
-    /* --- firmware: confirm this image is good, then look for an update ---- */
-    /* With bootloader rollback enabled a fresh OTA image boots in "pending
-     * verify". Confirming IMMEDIATELY would mark an image valid even when
-     * the UI task panics on its very first frame a moment later - the panel
-     * would then be stuck on a black screen instead of rolling back. Wait
-     * long enough for a first-frame crash to happen (and roll itself back);
-     * only a boot that survives this window is declared healthy.          */
+    /* --- look for an update ----------------------------------------------
+     * This image was already confirmed healthy at the top of app_main; what
+     * is left is the check for a newer one.                              */
     jarvis_diag_stage(DIAG_STAGE_MARKOK);
-    vTaskDelay(pdMS_TO_TICKS(3000));
-    jarvis_ota_mark_valid();
     jarvis_diag_stage(DIAG_STAGE_AUTOCHK);
     jarvis_ota_autocheck_start();
 

@@ -103,6 +103,7 @@ static esp_err_t state_json(char *out, size_t cap)
 
     jarvis_settings_t cfg = *jarvis_settings();
     float mic = jarvis_audio_mic_level();
+    const jarvis_ota_report_t *o = jarvis_ota_report();
 
     int n = snprintf(out, cap,
         "{\"fw\": \"%s\", \"state\": \"%s\", \"status\": \"%.90s\","
@@ -112,6 +113,9 @@ static esp_err_t state_json(char *out, size_t cap)
         " \"diag\": {\"last_stage\": %d, \"last_stage_name\": \"%s\","
         " \"last_stage_ms\": %lu, \"reset\": \"%s\", \"boots\": %lu,"
         " \"mode\": \"%s\"},"
+        " \"ota\": {\"ran_from\": \"%s\", \"boot_slot\": \"%s\","
+        " \"boot_state\": \"%s\", \"idle_slot\": \"%s\", \"idle_ver\": \"%s\","
+        " \"bootloader_idf\": \"%s\", \"bootloader_built\": \"%.24s\"},"
         " \"user_text\": \"%.100s\", \"reply_text\": \"%.200s\"}",
         jarvis_ota_running_version(),
         jarvis_state_name(s.state),
@@ -131,6 +135,8 @@ static esp_err_t state_json(char *out, size_t cap)
         jarvis_diag_reset_reason(),
         (unsigned long)jarvis_diag_boot_count(),
         jarvis_diag_safeboot() ? "safe" : "risky",
+        o->running_part, o->boot_part, o->boot_state,
+        o->other_part, o->other_ver, o->bl_idf, o->bl_built,
         s.user_text,
         s.reply_text);
     return (n < 0 || (size_t)n >= cap) ? ESP_FAIL : ESP_OK;
@@ -144,7 +150,7 @@ static esp_err_t state_json(char *out, size_t cap)
 
 static esp_err_t h_state(httpd_req_t *req)
 {
-    char buf[1536];
+    char buf[2048];
     CHECK(req, state_json(buf, sizeof(buf)) == ESP_OK);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
