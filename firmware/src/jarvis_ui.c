@@ -290,26 +290,6 @@ static void ring_aa(uint16_t *fb, int cx, int cy, float Ri, float Ro,
 }
 
 /* Tick marks radiating r0..r1, n around the circle; every 5th is long. */
-static void draw_ticks(uint16_t *fb, int cx, int cy, float r0, float r1,
-                       int n, uint16_t c, int alpha)
-{
-    for (int k = 0; k < n; k++) {
-        float a = (float)k * (2.0f * (float)M_PI / (float)n);
-        float ca = cosf(a), sa = sinf(a);
-        bool major = (k % 5) == 0;
-        float r1k = major ? r1 : r0 + (r1 - r0) * 0.55f;
-        int steps = (int)(r1k - r0);
-        if (steps < 1) {
-            steps = 1;
-        }
-        int aa = major ? alpha : alpha / 2;
-        for (int s = 0; s <= steps; s++) {
-            float r = r0 + (r1k - r0) * (float)s / (float)steps;
-            px_a(fb, cx + (int)(ca * r), cy + (int)(sa * r), c, aa);
-        }
-    }
-}
-
 /* Fading-arc sweep on a ring: alpha ramps head→tail, thin AA stroke. */
 static void draw_sweep(uint16_t *fb, int cx, int cy, float r, float head_angle,
                        float span, uint16_t c, int alpha)
@@ -394,6 +374,69 @@ static void draw_bottom_bar(uint16_t *fb, const jarvis_snapshot_t *s)
     }
 }
 
+/* ------------------------------------------------------------ components --
+ * The visual language: soft dark cards with hairline borders, a subtle
+ * vertical page gradient, and a modern voice-UI bar visual instead of the
+ * old "reactor" rings. Everything else hangs off these three.            */
+
+#define C_CARD      RGB565(16, 24, 43)   /* card fill                     */
+#define C_CARD_HI   RGB565(24, 36, 66)   /* card fill, selected/hover     */
+
+static void draw_card(uint16_t *fb, int x0, int y0, int x1, int y1,
+                      uint16_t fillc, uint16_t borderc)
+{
+    fill_rect(fb, x0, y0, x1, y1, fillc);
+    /* soften the corners with the page background */
+    fill_rect(fb, x0, y0, x0 + 8, y0 + 8, C_BG);
+    fill_rect(fb, x1 - 8, y0, x1, y0 + 8, C_BG);
+    fill_rect(fb, x0, y1 - 8, x0 + 8, y1, C_BG);
+    fill_rect(fb, x1 - 8, y1 - 8, x1, y1, C_BG);
+    /* hairline border */
+    fill_thin(fb, x0 + 8, y0, x1 - 8, y0 + 1, borderc);
+    fill_thin(fb, x0 + 8, y1 - 1, x1 - 8, y1, borderc);
+    fill_thin(fb, x0, y0 + 8, x0 + 1, y1 - 8, borderc);
+    fill_thin(fb, x1 - 1, y0 + 8, x1, y1 - 8, borderc);
+}
+
+/* The voice visual: rounded bars, the modern voice-UI signature.
+ * LISTENING  - bars ride the live mic level,
+ * SPEAKING   - bars carry the synthesis pulse,
+ * THINKING   - gentle thinking sway,
+ * IDLE       - barely-alive rest state.                               */
+static void draw_voice_bars(uint16_t *fb, int cx, int base_y, float level,
+                            float t, jarvis_state_t state, uint16_t accent)
+{
+    const int bars = 7, bw = 34, gap = 22;
+    uint16_t dim = mix565(C_BG, accent, 165);
+    int total = bars * bw + (bars - 1) * gap;
+    int x0 = cx - total / 2;
+
+    for (int i = 0; i < bars; i++) {
+        int bx = x0 + i * (bw + gap);
+        float h;
+        switch (state) {
+        case JVS_LISTENING:
+            h = 22 + level * 165 * (0.55f + 0.45f * fabsf(sinf(t * 3.1f + i * 0.9f)));
+            break;
+        case JVS_SPEAKING:
+            h = 26 + 150 * (0.4f + 0.6f * fabsf(sinf(t * 5.2f + i * 0.7f)));
+            break;
+        case JVS_THINKING:
+            h = 18 + 38 * (0.5f + 0.5f * sinf(t * 1.7f + i * 0.55f));
+            break;
+        default:
+            h = 12 + 9 * (0.5f + 0.5f * sinf(t * 1.1f + i * 0.8f));
+            break;
+        }
+        int bh = h < 10 ? 10 : (int)h;
+        int yt = base_y - bh / 2, yb = base_y + bh / 2;
+        fill_rect(fb, bx + 5, yt, bx + bw - 5, yb, dim);
+        fill_rect(fb, bx, yt + 5, bx + 5, yb - 5, dim);
+        fill_rect(fb, bx + bw - 5, yt + 5, bx + bw, yb - 5, dim);
+    }
+}
+
+
 static void draw_approval(uint16_t *fb, float t)
 {
     int x0 = 100, x1 = 700, y0 = 1124, y1 = 1224;
@@ -458,90 +501,50 @@ static void draw_status_line(uint16_t *fb, const jarvis_snapshot_t *s)
 
 static void draw_transcript(uint16_t *fb, const jarvis_snapshot_t *s, float t)
 {
-    char rows[3][128];
-    int y = 1066;
+    (void)t;
+    char rows[4][128];
 
     if (s->approval_pending) {
         draw_approval(fb, 0.0f);
         return;
     }
 
-    /* latest user turn: small, dim, one line                                */
+    /* The conversation card: the panel's memory of the exchange.
+     * While LISTENING the live partial transcript is the headline (it
+     * updates as you speak); while SPEAKING the reply is the headline. */
+    draw_card(fb, 24, 780, SCR_W - 24, 1204, C_CARD, C_HAIR);
+    int cy0 = 812;
+
+    const bool live_user = (s->state == JVS_LISTENING && s->user_text[0]);
+    const bool live_reply = (s->state == JVS_SPEAKING && s->reply_text[0]);
+
     if (s->user_text[0]) {
-        wrap_text(s->user_text, 0, 2, SCR_W - 64, rows, 1);
-        draw_text_aa(fb, 32, y, rows[0], RGB565(140, 150, 165), 0, 2);
+        draw_text_aa(fb, 48, cy0, "YOU", C_TEXT_DIM, 0, 3);
+        int n = wrap_text(s->user_text, 0, 1, SCR_W - 120, rows, 2);
+        for (int i = 0; i < n; i++) {
+            draw_text_aa(fb, 48, cy0 + 34 + i * 40, rows[i],
+                         live_user ? C_TEXT_HI : C_TEXT, 0, 1);
+        }
+        cy0 += 34 + n * 40 + 18;
     }
-
-    /* latest assistant reply: two bright rows beside a cyan edge bar        */
     if (s->reply_text[0]) {
-        int n = wrap_text(s->reply_text, 1, 1, SCR_W - 96, rows, 2);
-        int rx = 56, ry = y + 38;
-        if (n > 0) {
-            fill_rect(fb, 28, ry - 2, 31, ry - 2 + n * 38 + 6, C_IDLE);
-            for (int i = 0; i < n; i++) {
-                draw_text_aa(fb, rx, ry + i * 38, rows[i], C_TEXT_HI, 1, 1);
-            }
-            /* blinking caret while the reply is in progress */
+        draw_text_aa(fb, 48, cy0, "JARVIS", C_TEXT_DIM, 0, 3);
+        int n = wrap_text(s->reply_text, 1, 1, SCR_W - 120, rows, 3);
+        for (int i = 0; i < n; i++) {
+            draw_text_aa(fb, 48, cy0 + 34 + i * 44, rows[i],
+                         live_reply ? C_TEXT_HI : C_TEXT, 1, 1);
+        }
+        if (live_reply && (((int)(t * 2.0f)) & 1)) {
             int lw = text_w(rows[n - 1], 1, 1);
-            int cx2 = rx + lw + 10, cy2 = ry + (n - 1) * 38 + 16;
-            int blink = ((int)(t * 2.0f)) & 1 ? 190 : 40;
-            px_a(fb, cx2, cy2, C_IDLE, blink);
-            px_a(fb, cx2, cy2 - 1, C_IDLE, blink / 2);
-            px_a(fb, cx2, cy2 + 1, C_IDLE, blink / 2);
+            fill_rect(fb, 52 + lw, cy0 + 34 + (n - 1) * 44,
+                      56 + lw, cy0 + 34 + (n - 1) * 44 + 26, C_TEXT_HI);
         }
     }
-}
-
-/* The words ARE the interface. While listening, the live partial transcript
- * sits INSIDE the reactor ring, large and bright (it used to be a small dim
- * line at the bottom edge - the single biggest "toy" offender). While
- * speaking, the reply is shown large so you can read along.              */
-static void draw_live_center(uint16_t *fb, const jarvis_snapshot_t *s, float t)
-{
-    (void)t;
-    const int cy = SCR_H / 2;
-    char rows[5][128];
-
-    if (s->state == JVS_LISTENING && s->user_text[0]) {
-        int n = wrap_text(s->user_text, 0, 2, SCR_W - 200, rows, 3);
-        if (n > 0) {
-            for (int i = 0; i < n; i++) {
-                int y = cy + 44 + i * 48;
-                draw_text_centered_aa(fb, y, rows[i], C_TEXT_HI, 0, 2);
-            }
-        }
-        return;
-    }
-    if (s->state == JVS_SPEAKING && s->reply_text[0]) {
-        int n = wrap_text(s->reply_text, 0, 2, SCR_W - 200, rows, 5);
-        if (n > 0) {
-            for (int i = 0; i < n; i++) {
-                int y = cy + 44 + i * 48;
-                draw_text_centered_aa(fb, y, rows[i], C_TEXT, 0, 2);
-            }
-        }
+    if (!s->user_text[0] && !s->reply_text[0]) {
+        draw_text_centered_aa(fb, 960, "say something - I am listening",
+                              C_TEXT_DIM, 0, 2);
     }
 }
-
-/* ------------------------------------------------ reactor / waveform ------ */
-
-#define WAVE_N 40
-
-static void draw_wave_ring(uint16_t *fb, int cx, int cy, float base,
-                           const float *amp, uint16_t c, int alpha)
-{
-    const int steps = 640;
-    for (int i = 0; i <= steps; i++) {
-        float a = (float)i * (2.0f * (float)M_PI) / (float)steps;
-        float pos = (float)(i * WAVE_N) / (float)steps;
-        int i0 = i % WAVE_N;
-        int i1 = (i0 + 1) % WAVE_N;
-        float rem = pos - floorf(pos);
-        float r = base + (amp[i0] * (1.0f - rem) + amp[i1] * rem) * 55.0f;
-        px_a(fb, cx + (int)(cosf(a) * r), cy + (int)(sinf(a) * r), c, alpha);
-    }
-}
-
 
 /* -------------------------------------------------- on-panel settings ------
  * Wireless setup lives on the panel: a gear zone opens it, the network scan
@@ -691,16 +694,22 @@ static const char *const kbd_letters[3] = {
 static void draw_button(uint16_t *fb, int x0, int y0, int x1, int y1,
                         uint16_t border, uint16_t textc, const char *label)
 {
-    fill_thin(fb, x0, y0, x1, y1, border);
+    /* pill treatment: filled card, hairline border, softened ends */
+    uint16_t fillc = (border == C_IDLE) ? C_CARD_HI : C_CARD;
+    fill_rect(fb, x0, y0, x1, y1, fillc);
+    fill_rect(fb, x0, y0, x0 + 6, y0 + 6, C_BG);
+    fill_rect(fb, x1 - 6, y0, x1, y0 + 6, C_BG);
+    fill_rect(fb, x0, y1 - 6, x0 + 6, y1, C_BG);
+    fill_rect(fb, x1 - 6, y1 - 6, x1, y1, C_BG);
+    fill_thin(fb, x0 + 6, y0, x1 - 6, y0 + 1, border);
+    fill_thin(fb, x0 + 6, y1 - 1, x1 - 6, y1, border);
+    fill_thin(fb, x0, y0 + 6, x0 + 1, y1 - 6, border);
+    fill_thin(fb, x1 - 1, y0 + 6, x1, y1 - 6, border);
 
-    /* label centred INSIDE the button box — NOT on the screen (an earlier
-     * version reused the screen-centred helper, which piled every key's
-     * letter into the middle of the keyboard: the overlap the field saw) */
     char up[24];
     size_t n = 0;
     for (; label[n] && n < sizeof(up) - 1; n++) {
-        up[n] = (label[n] >= 'a' && label[n] <= 'z')
-                ? (char)(label[n] - 32) : label[n];
+        up[n] = (label[n] >= 'a' && label[n] <= 'z') ? (char)(label[n] - 32) : label[n];
     }
     up[n] = '\0';
     int tw = text_w(up, 0, 2);
@@ -708,10 +717,9 @@ static void draw_button(uint16_t *fb, int x0, int y0, int x1, int y1,
     if (bx < x0) {
         bx = x0;
     }
-    int ty = (y0 + y1) / 2 - jf_ascent[0] / 2;
+    int ty = y0 + ((y1 - y0) - jf_ascent[0]) / 2;
     draw_text_aa(fb, bx, ty, up, textc, 0, 2);
 }
-
 static void draw_settings(uint16_t *fb, const jarvis_snapshot_t *s, float t)
 {
     (void)s;
@@ -1016,12 +1024,7 @@ void jarvis_ui_tap(uint16_t x, uint16_t y)
 static void ui_task(void *arg)
 {
     (void)arg;
-    float wave[WAVE_N] = { 0 };
     float t = 0.0f;
-
-    const int cx = SCR_W / 2;
-    const int cy = 560;
-    const float R = 250.0f;
 
     jarvis_snapshot_t snap;
     while (true) {
@@ -1042,76 +1045,25 @@ static void ui_task(void *arg)
             state_style_t st;
             style_for(snap.state, &st);
 
-            /* background: one flat neutral colour (no banding) */
-            fill_rect(fb, 0, 0, SCR_W, SCR_H, C_BG);
-
-            /* tap ripple: expanding ring for ~0.7 s after a touch */
-            {
-                TickType_t now_t = xTaskGetTickCount();
-                int age_ms = (int)((now_t - snap.tap_ticks) * portTICK_PERIOD_MS);
-                if (age_ms >= 0 && age_ms < 700 && (snap.tap_ticks != 0)) {
-                    float rr = R + (float)age_ms * 0.22f;
-                    int ra = (int)(210 * (1.0f - (float)age_ms / 700.0f));
-                    ring_aa(fb, cx, cy, rr - 4.0f, rr + 2.0f, st.accent, ra);
-                }
+            /* page: a subtle top-to-bottom gradient instead of flat black */
+            for (int gy = 0; gy < SCR_H; gy += 2) {
+                uint16_t g = RGB565(9 + gy * 7 / SCR_H,
+                                    11 + gy * 9 / SCR_H,
+                                    16 + gy * 22 / SCR_H);
+                fill_rect(fb, 0, gy, SCR_W, gy + 2, g);
             }
 
-            /* reactor */
-            ring_aa(fb, cx, cy, R - 1.2f, R + 1.2f, st.accent, 115);
-            ring_aa(fb, cx, cy, R * 0.82f - 0.6f, R * 0.82f + 0.6f, st.accent, 55);
-            ring_aa(fb, cx, cy, R * 0.40f - 0.5f, R * 0.40f + 0.5f, st.accent, 38);
-
-            draw_ticks(fb, cx, cy, R * 1.07f, R * 1.14f, 24, st.accent, 130);
-
-            switch (snap.state) {
-            case JVS_LISTENING: {
-                float lv = jarvis_audio_mic_level();
-                for (int i = WAVE_N - 1; i > 0; i--) {
-                    wave[i] = wave[i - 1] * 0.94f;
-                }
-                wave[0] = lv;
-                draw_wave_ring(fb, cx, cy, R * 0.60f, wave, C_LISTEN, 200);
-                draw_sweep(fb, cx, cy, R * 0.82f, t * 3.4f, (float)M_PI / 2.0f,
-                           C_LISTEN, 210);
-            } break;
-            case JVS_SPEAKING: {
-                for (int i = WAVE_N - 1; i > 0; i--) {
-                    wave[i] = wave[i - 1] * 0.93f;
-                }
-                wave[0] = 0.20f + 0.14f * fabsf(sinf(t * 5.2f)) +
-                          0.08f * fabsf(sinf(t * 2.1f + 1.3f));
-                draw_wave_ring(fb, cx, cy, R * 0.60f, wave, C_SPEAK, 190);
-            } break;
-            case JVS_THINKING: {
-                float a = t * 2.8f;
-                draw_sweep(fb, cx, cy, R * 0.82f, a + (float)M_PI,
-                           (float)M_PI * 2.0f / 3.0f, C_THINK, 215);
-            } break;
-            case JVS_ERROR: {
-                draw_sweep(fb, cx, cy, R * 0.82f, t * 0.9f, (float)M_PI / 3.0f,
-                           C_ERR, 200);
-            } break;
-            default: {  /* idle + booting */
-                float a = t * 0.85f;
-                draw_sweep(fb, cx, cy, R * 0.82f, a, (float)M_PI / 3.0f,
-                           st.accent, 140);
-            } break;
-            }
-
-            /* core: bright dot + thin companion ring, breathing */
-            float pulse = 0.72f + 0.28f * (0.5f + 0.5f * sinf(t * 3.2f));
-            ring_aa(fb, cx, cy, 0.0f, 7.0f * pulse, st.accent, 240);
-            ring_aa(fb, cx, cy, 11.0f, 12.6f, st.accent, 95);
+            /* the voice visual: bars block centred at y=470 */
+            draw_voice_bars(fb, SCR_W / 2, 470,
+                            jarvis_audio_mic_level(), t, snap.state,
+                            st.accent);
 
             draw_top_bar(fb, &snap);
 
-            /* state word + status line */
-            draw_label_centered_aa(fb, 936,
-                                   jarvis_state_name(snap.state), st.text, 2, 14);
+            /* state word: the 56px voice, tracking tightened */
+            draw_label_centered_aa(fb, 640,
+                                   jarvis_state_name(snap.state), st.text, 2, 8);
             draw_status_line(fb, &snap);
-
-            /* the conversation is the centerpiece (listening + speaking) */
-            draw_live_center(fb, &snap, t);
 
             fill_thin(fb, 0, 1046, SCR_W, 1047, C_HAIR);
             draw_transcript(fb, &snap, t);
