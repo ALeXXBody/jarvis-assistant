@@ -534,6 +534,63 @@ the missing layer is the one neither side can read. Build the reader *and its
 test* against already-published artifacts — the offsets in a diagnostic page are
 as load-bearing as the code it diagnoses.
 
+### P15 — THE PROBE: our bring-up is innocent, the flashed bootloader is not (Dec 31, v0.1.18 asset)
+
+The last open question had exactly two answers. Every image written to `ota_1`
+since 0.1.17 dies **before the first statement of `app_main`**, so either our own
+bring-up (MIPI-DSI display, ES8311 audio, GSL3680 touch, WS2812, renderer) kills
+it, or the bootloader physically in flash does — and OTA can never replace that.
+
+`env:jarvis-panel-probe` (`-D JARVIS_PROBE=1`) compiles every panel-hardware
+stage out: display, touch, LED, battery, renderer, audio, turn engine, wake. What
+survives is NVS / settings / net / Wi-Fi / WebUI / OTA, so the panel stays
+reachable. **1167168 B instead of 2780208 B**, same IDF 5.5.5, same partitions,
+same descriptor version 0.1.18.
+
+Published without consuming a version number: the probe is an **asset of the same
+release** (`v0.1.18/firmware.probe.bin`) and `flasher.yml`'s new `ota_probe_asset`
+input swaps only the one file the panel fetches (`firmware.bin`).
+`firmware.factory.bin` and both manifests keep pointing at the real 0.1.18, so a
+browser flash is unaffected. (A draft release does not work here — drafts have no
+tag, so CI cannot download from one.)
+
+Result, one controlled hop:
+
+```
+I (18438) ota: checking https://alexxbody.github.io/jarvis-assistant/firmware.bin (running 0.1.17)
+I (18915) esp_https_ota: Writing to <ota_1> partition at offset 0x3f0000
+W (18989) ota: updating 0.1.17 -> 0.1.18 ...        <-- the 1.17 MB stripped probe
+[ unreachable ]
+[ back as 0.1.17, uptime 6-14 ]                     <-- identical to the 2.78 MB build
+```
+
+A stripped image with no screen, no audio and no renderer dies **exactly like**
+the full aurora build. Put that next to 0.1.22 (the 86655a6 tree, byte-for-byte
+the last known-good source) dying the same way, and the application is ruled out
+twice from opposite directions: neither the newest tree nor the oldest one,
+neither the heaviest build nor the lightest, lands.
+
+So the variable is the **boot path the flashed bootloader takes when the target is
+`ota_1`**, and two sub-cases remain — both fixed by the same action:
+
+- **(a) it boots `ota_1` and faults in IDF startup before `app_main`**: the
+  phantom bootloader's startup config (MMU page size, PSRAM init, chip-revision
+  window) disagrees with every tree we build today.
+- **(b) it never selects `ota_1` at all**: the flashed otadata/partition-table
+  layout disagrees with what the app writes, so the "reboot into the new image"
+  simply re-enters `ota_0`.
+
+`flash/inspect.html` tells them apart in one read, no reflash: after a failed hop,
+otadata **ABORTED** means (a) — it booted and was rolled back; otadata still
+**NEW/PENDING_VERIFY** on the higher `ota_seq` while the panel is sitting on
+0.1.17 means (b).
+
+Operational warning found while watching the loop: the panel autochecks 18.4 s
+into every boot, so a doomed hop writes **2.78 MB into the same 4 MB `ota_1`
+region every ~40 s** — real P/E wear on one block, all day long. The loop is not
+free, and the only thing that ends it is the browser flash that re-anchors
+bootloader + partitions + otadata.
+
 ## Execution order
 
 A → E → C → tool-discipline (P1.5) → D (STT vad + graceful no-speech)
