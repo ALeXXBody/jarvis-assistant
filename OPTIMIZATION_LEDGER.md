@@ -185,6 +185,10 @@ fine on the pre-WebUI build, dead after. Fixed with va_copy discipline;
 released v0.1.15 (the next number on the hardware lineage: the panel runs
 0.1.14). The fix cannot OTA to the panel (its Wi-Fi is what the bug kills)
 — one browser flash crosses this hop, then OTA forever.
+Build hygiene: the SR env ignores version.txt changes on an incremental
+build (PROJECT_VER caching) - fullclean the SR build dir for release
+stamps; the first v0.1.15 -sr artifact carried a git-describe descriptor
+and was caught and replaced before anyone touched it.
 
 ### P4 — panel UX polish (after P2)
 
