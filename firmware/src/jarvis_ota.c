@@ -68,20 +68,16 @@ static const char *img_state_name(esp_ota_img_states_t s)
     }
 }
 
-/* esp_app_desc_t sits at +0x20 of the first segment's data. Reading it out of
- * a slot answers "what version is physically in that slot" without booting
- * it - the only way to see the image a rollback left behind. */
+/* What version is physically sitting in a slot, without booting it - the only
+ * way to see the image a rollback left behind, and the only way to prove the
+ * slot holds what we think we just wrote. IDF's own reader is used here rather
+ * than a hand-rolled read: the app descriptor sits at
+ * sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) from the
+ * start of the partition (esp_ota_ops.c: esp_ota_get_partition_description),
+ * and its magic word is 0xABCD5432, not anything spelled "EPL". */
 static bool slot_app_desc(const esp_partition_t *p, esp_app_desc_t *out)
 {
-    if (!p) {
-        return false;
-    }
-    const size_t off = sizeof(esp_image_header_t) +
-                       sizeof(esp_image_segment_header_t) + 0x20;
-    if (esp_partition_read(p, off, out, sizeof(*out)) != ESP_OK) {
-        return false;
-    }
-    return out->magic_word == ESP_APP_DESC_MAGIC_WORD;
+    return p && esp_ota_get_partition_description(p, out) == ESP_OK;
 }
 
 static void state_of(const esp_partition_t *p, char *dst, size_t cap)
