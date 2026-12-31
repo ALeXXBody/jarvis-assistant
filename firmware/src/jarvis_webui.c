@@ -28,6 +28,7 @@
 
 #include "jarvis_state.h"
 #include "jarvis_ota.h"
+#include "jarvis_diag.h"
 #include "jarvis_ws.h"
 #include "jarvis_wifi.h"
 #include "jarvis_audio.h"
@@ -108,6 +109,9 @@ static esp_err_t state_json(char *out, size_t cap)
         " \"wifi\": {\"ssid\": \"%.60s\", \"rssi\": %d, \"ip\": \"%s\"},"
         " \"ws\": %s, \"battery\": %d, \"mic\": %.3f, \"volume\": %d,"
         " \"open_line\": %s, \"uptime\": %lld,"
+        " \"diag\": {\"last_stage\": %d, \"last_stage_name\": \"%.16s\","
+        " \"last_stage_ms\": %lu, \"reset\": \"%.12s\", \"boots\": %lu,"
+        " \"skips\": %lu},"
         " \"user_text\": \"%.100s\", \"reply_text\": \"%.200s\"}",
         jarvis_ota_running_version(),
         jarvis_state_name(s.state),
@@ -121,6 +125,12 @@ static esp_err_t state_json(char *out, size_t cap)
         cfg.volume,
         cfg.open_line ? "true" : "false",
         (long long)uptime_s(),
+        jarvis_diag_last_stage(),
+        jarvis_diag_last_stage_name(),
+        (unsigned long)jarvis_diag_last_stage_ms(),
+        jarvis_diag_reset_reason(),
+        (unsigned long)jarvis_diag_boot_count(),
+        (unsigned long)jarvis_diag_skipmask(),
         s.user_text,
         s.reply_text);
     return (n < 0 || (size_t)n >= cap) ? ESP_FAIL : ESP_OK;
@@ -134,7 +144,7 @@ static esp_err_t state_json(char *out, size_t cap)
 
 static esp_err_t h_state(httpd_req_t *req)
 {
-    char buf[1024];
+    char buf[1536];
     CHECK(req, state_json(buf, sizeof(buf)) == ESP_OK);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
@@ -246,11 +256,26 @@ static esp_err_t h_cmd(httpd_req_t *req)
     char action[24] = "";
     json_str(body, "action", action, sizeof(action));
     const char *resp = "ok";
+    char msg[96];
     if (!action[0]) {
         resp = "no action";
     } else if (!strcmp(action, "ota")) {
         jarvis_ota_check_async();
         resp = "update check started";
+    } else if (!strcmp(action, "skips")) {
+        /* Boot black-box control: the stage that killed the previous boot is
+         * skipped by default so the panel stays reachable. Clear the list to
+         * run that stage again (takes effect on the NEXT boot).           */
+        bool clear = strstr(body, "\"value\":false") != NULL ||
+                     strstr(body, "\"value\": false") != NULL;
+        if (clear) {
+            jarvis_diag_clear_skips();
+            resp = "skips cleared: every stage runs again on the next boot";
+        } else {
+            snprintf(msg, sizeof(msg), "skip mask 0x%08lx (value:false clears)",
+                     (unsigned long)jarvis_diag_skipmask());
+            resp = msg;
+        }
     } else if (!strcmp(action, "reboot")) {
         httpd_resp_set_type(req, "application/json");
         httpd_resp_send(req, "{\"ok\":true,\"msg\":\"rebooting\"}",

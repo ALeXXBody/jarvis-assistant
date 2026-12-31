@@ -13,6 +13,7 @@ set(jarvis_srcs
     "jarvis_wake.c"
     "jarvis_ota.c"
     "jarvis_webui.c"
+    "jarvis_diag.c"
 )
 
 set(jarvis_requires

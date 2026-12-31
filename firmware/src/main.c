@@ -40,6 +40,7 @@
 #include "jarvis_wake.h"
 #include "jarvis_ota.h"
 #include "jarvis_webui.h"
+#include "jarvis_diag.h"
 
 static const char *TAG = "jarvis";
 
@@ -57,6 +58,21 @@ static void try_log(const char *what, esp_err_t e, bool *ok)
         ESP_LOGW(TAG, "%s failed: %s (continuing)", what, esp_err_to_name(e));
     }
 }
+
+/* Bring-up with a black-box breadcrumb written BEFORE the step runs, plus the
+ * auto-skip rule: a stage that killed the previous boot is skipped on this
+ * boot, so the panel always comes back far enough to report the crash.     */
+#define BRING_UP(id, what, call, flag)                                     \
+    do {                                                                   \
+        if (jarvis_diag_skip_p(id)) {                                      \
+            ESP_LOGE(TAG, "SKIPPED %s: the previous boot died in this "    \
+                          "stage", what);                                  \
+            *flag = false;                                                 \
+        } else {                                                           \
+            jarvis_diag_stage(id);                                         \
+            try_log(what, call, flag);                                     \
+        }                                                                  \
+    } while (0)
 
 static int battery_pct_from_volts(float v)
 {
@@ -137,37 +153,54 @@ void app_main(void)
         ESP_ERROR_CHECK(err);
     }
 
+    /* Black box: report how the PREVIOUS boot died, then breadcrumb this one.
+     * Written to NVS before every step, so a boot that dies before Wi-Fi has
+     * an IP still tells us where it stopped.                              */
+    jarvis_diag_init();
+
+    jarvis_diag_stage(DIAG_STAGE_BANNER);
     banner();
 
+    jarvis_diag_stage(DIAG_STAGE_SETTINGS);
     ESP_ERROR_CHECK(jarvis_settings_init());
+    jarvis_diag_stage(DIAG_STAGE_STATE);
     jarvis_state_init();
+    jarvis_diag_stage(DIAG_STAGE_OTA);
     try_log("ota", jarvis_ota_init(), &s_boot.ota);
     const jarvis_settings_t *cfg = jarvis_settings();
 
     /* --- network stack (needed by the WS client even without Wi-Fi) ------- */
+    jarvis_diag_stage(DIAG_STAGE_NET);
     ESP_ERROR_CHECK(jarvis_net_init());
 
     /* --- BSP bring-up (non-fatal) ---------------------------------------- */
-    try_log("display", bsp_display_init(), &s_boot.display);
-    try_log("touch",   bsp_touch_init(),   &s_boot.touch);
-    try_log("led",     bsp_led_init(),     &s_boot.led);
-    try_log("battery", bsp_battery_init(), &s_boot.battery);
+    BRING_UP(DIAG_STAGE_DISPLAY,  "display", bsp_display_init(),  &s_boot.display);
+    BRING_UP(DIAG_STAGE_TOUCH,    "touch",   bsp_touch_init(),    &s_boot.touch);
+    BRING_UP(DIAG_STAGE_LED,      "led",     bsp_led_init(),      &s_boot.led);
+    BRING_UP(DIAG_STAGE_BATTERY,  "battery", bsp_battery_init(),  &s_boot.battery);
 
     /* --- renderer + audio + turn engine ---------------------------------- */
-    try_log("ui",    jarvis_ui_init(), &s_boot.ui);
-    try_log("audio", jarvis_audio_init(), &s_boot.audio);
-    jarvis_turn_init();
+    BRING_UP(DIAG_STAGE_UI,    "ui",    jarvis_ui_init(),    &s_boot.ui);
+    BRING_UP(DIAG_STAGE_AUDIO, "audio", jarvis_audio_init(), &s_boot.audio);
+    jarvis_diag_stage(DIAG_STAGE_TURN);
+    if (jarvis_diag_skip_p(DIAG_STAGE_TURN)) {
+        ESP_LOGE(TAG, "SKIPPED turn: the previous boot died in this stage");
+    } else {
+        jarvis_turn_init();
+    }
 
     /* --- connect to the brain -------------------------------------------- */
-    try_log("ws", jarvis_ws_start(cfg->server_url), &s_boot.ws);
+    BRING_UP(DIAG_STAGE_WS, "ws", jarvis_ws_start(cfg->server_url), &s_boot.ws);
 
     /* --- Wi-Fi (ESP-Hosted to the on-board C6; may be disabled) ---------- */
-    try_log("wifi", jarvis_wifi_start(cfg->wifi_ssid, cfg->wifi_pass), &s_boot.wifi);
+    BRING_UP(DIAG_STAGE_WIFI, "wifi",
+             jarvis_wifi_start(cfg->wifi_ssid, cfg->wifi_pass), &s_boot.wifi);
 
     /* --- triggers (touch tap + serial console) --------------------------- */
-    try_log("wake", jarvis_wake_init(), &s_boot.wake);
+    BRING_UP(DIAG_STAGE_WAKE, "wake", jarvis_wake_init(), &s_boot.wake);
 
     /* --- housekeeping ----------------------------------------------------- */
+    jarvis_diag_stage(DIAG_STAGE_TASKS);
     if (xTaskCreatePinnedToCore(battery_task, "jarvis_bat", 3072, NULL, 3,
                                 NULL, 0) != pdPASS) {
         ESP_LOGW(TAG, "battery task not started");
@@ -184,14 +217,21 @@ void app_main(void)
     /* With bootloader rollback enabled a fresh OTA image boots in "pending
      * verify"; reaching this point means bring-up succeeded, so cancel the
      * rollback. Then run one background update check (no-op if no URL). */
+    jarvis_diag_stage(DIAG_STAGE_MARKOK);
     jarvis_ota_mark_valid();
-    jarvis_ota_autocheck_start();
+    jarvis_diag_stage(DIAG_STAGE_AUTOCHK);
+    if (jarvis_diag_skip_p(DIAG_STAGE_AUTOCHK)) {
+        ESP_LOGE(TAG, "SKIPPED autocheck: the previous boot died in this stage");
+    } else {
+        jarvis_ota_autocheck_start();
+    }
 
     /* --- on-device WebUI: the panel hosts its own console ----------------- */
     /* http://jarvis-panel.local/ — state, log tail, wifi, volume, Open Line,
      * OTA check, reboot. Starts unconditionally; reachable once the STA has
      * an IP. */
-    try_log("webui", jarvis_webui_start(), &s_boot.webui);
+    BRING_UP(DIAG_STAGE_WEBUI, "webui", jarvis_webui_start(), &s_boot.webui);
 
+    jarvis_diag_stage(DIAG_STAGE_DONE);
     /* app_main may return; all work runs in the tasks above. */
 }
