@@ -408,6 +408,42 @@ application code and diff the **flash artifacts** (`partitions.bin`,
 `bootloader.bin`, image headers) — the fault is then in the layer OTA cannot
 reach, and no amount of source bisecting will find it.
 
+Fast-forward from the log snare (18:27, one full loop):
+```
+I (18846) esp_https_ota: Writing to <ota_1> partition at offset 0x3f0000
+W (18879) ota: updating 0.1.17 -> 0.1.23 ...
+I (38118) ota: update applied; rebooting into 0.1.23     <-- the WRITE COMPLETES
+[ unreachable 18:27:37 ]
+[ back as 0.1.17, its own boot already at t=18.8s by 18:27:50 ]
+```
+So the OTA write is clean and the panel **does** reboot into 0.1.23, then dies
+within ~1-2 s — before `app_main`'s second statement (`mark_valid`), because
+0.1.17 is already booting again ~2 s after the reboot.
+
+What that rules out, precisely:
+- Not the OTA write / download: `update applied` proves a valid image in `ota_1`.
+- Not PSRAM, flash mode, or rollback config: the surviving 0.1.17 boot reports
+  `psram=OK` and rolls back correctly **under the same flashed bootloader**, so
+  that bootloader already does PSRAM init, flash-mode setup and rollback right.
+- Not the application: a byte-identical-to-0.1.16 app dies identically.
+The only thing that differs between the boot that works (0.1.17 from `ota_0`)
+and the boot that dies (new image from `ota_1`) is **the slot the bootloader
+cold-loads from**, and the death is in the bootloader/startup window.
+
+Leading cause (and it needs no reflashing): the panel is running **on battery**
+(88%, drained from 94% over the day). Booting a freshly-written 1.5 MB image
+means the bootloader cold-reads that whole new region — peak flash current —
+exactly when the battery is at its weakest. That is a textbook brownout, and it
+lands in the bootloader phase, before `app_main`, killing the chip in 1-2 s and
+triggering rollback. It also explains why the same image survives a browser
+flash (USB powers the board through the write and first boot) but dies via OTA
+on battery. The installer page already warns about exactly this.
+
+Cheapest discriminating test, no flash involved: put the panel on a solid
+5 V / 2 A+ supply (or its own PSU) and let it OTA to 0.1.23. Survives -> brownout
+confirmed, ship the aurora UI. Still dies on strong power -> it is an
+`ota_1`-specific bootloader defect and the UPDATE flash is the fix.
+
 ## Execution order
 
 A → E → C → tool-discipline (P1.5) → D (STT vad + graceful no-speech)
