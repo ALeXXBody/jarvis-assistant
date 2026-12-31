@@ -54,6 +54,14 @@ jobs:
           sed -i "s/\"latest release\"/\"$TAG\"/" flash/manifest.json flash/manifest-update.json
           python3 -m json.tool flash/manifest.json > /dev/null
           python3 -m json.tool flash/manifest-update.json > /dev/null
+          # index.html fetches fw-version.txt to announce which version the page
+          # will install. Without it the page shows "fw-version.txt not found"
+          # and the user cannot tell what is being flashed — which is exactly how
+          # a rollback loop looks like "it's installing an older firmware".
+          # Write it from the SAME tag the .bin assets came from, so the label
+          # and the bytes can never disagree.
+          printf '%s\n' "$TAG" > flash/fw-version.txt
+          echo "fw-version.txt -> $(cat flash/fw-version.txt)"
 
       - uses: actions/configure-pages@v5
 
