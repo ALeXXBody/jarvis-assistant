@@ -12,6 +12,8 @@ typedef struct {
     char conversation[48];
     char tz[32];          /* POSIX timezone for the on-screen clock, e.g. "UTC" or "IST-2IDT" */
     int  volume;          /* 0..100 */
+    int  brightness;      /* 0..100 panel backlight duty                 */
+    int  mic_sensitivity; /* 0..100: higher = quieter speech still opens a turn */
     bool open_line;       /* Open Line: idle speech opens a turn (SR build) */
 } jarvis_settings_t;
 
@@ -29,5 +31,7 @@ esp_err_t jarvis_settings_set_wifi(const char *ssid, const char *pass);
 esp_err_t jarvis_settings_set_server(const char *url, const char *conversation);
 esp_err_t jarvis_settings_set_ota_url(const char *url);
 esp_err_t jarvis_settings_set_volume(int volume);
+esp_err_t jarvis_settings_set_brightness(int percent);
+esp_err_t jarvis_settings_set_mic_sensitivity(int percent);
 esp_err_t jarvis_settings_set_open_line(bool on);
 esp_err_t jarvis_settings_set_tz(const char *tz);

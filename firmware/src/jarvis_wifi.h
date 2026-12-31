@@ -33,6 +33,11 @@ esp_err_t jarvis_wifi_start(const char *ssid, const char *pass);
 bool jarvis_wifi_connected(void);
 bool jarvis_wifi_started(void);   /* esp_wifi_start() succeeded (not link up) */
 
+/* Last assigned IPv4 as text; false when the station has no address. */
+bool jarvis_wifi_ip4(char *out, size_t cap);
+/* Live RSSI of the connected AP in dBm; 0 when not connected. */
+int8_t jarvis_wifi_rssi(void);
+
 /* Blocking neighbour scan; caller provides storage. Up to `max` APs are
  * returned, strongest first. Needs the radio started: jarvis_wifi_start("",
  * NULL) is enough — station mode, no joining. */

@@ -26,6 +26,27 @@ static jarvis_audio_barge_cb_t s_barge_cb;
 static jarvis_audio_barge_cb_t s_openline_cb;
 static volatile float s_mic_level;      /* 0..1, EMA of mic RMS (UI poll) */
 
+/* Runtime speech gate (RMS fallback path). The UI's MICROPHONE SENSITIVITY
+ * slider moves it: higher sensitivity = lower RMS needed to count as speech.
+ * 65 % maps to the historical compile-time thresholds.                      */
+static volatile int s_rms_speech  = JARVIS_RMS_SPEECH;
+static volatile int s_rms_silence = JARVIS_RMS_SILENCE;
+
+static void apply_mic_sensitivity(int percent)
+{
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    int speech = 550 - 4 * percent;          /* 65 -> 290 ~ the old 300 */
+    if (speech < 150) speech = 150;
+    if (speech > 550) speech = 550;
+    int silence = speech - 80;
+    if (silence < 100) silence = 100;
+    s_rms_speech = speech;
+    s_rms_silence = silence;
+    ESP_LOGI(TAG, "mic sensitivity %d%% -> speech>=%d silence<%d",
+             percent, speech, silence);
+}
+
 /* ---------------- playback ------------------------------------------------ */
 
 static void play_task(void *arg)
@@ -144,7 +165,7 @@ static void capture_task(void *arg)
         int rms = rms_of(frame, samples);
         if (elapsed_ms >= next_level_log_ms) {
             ESP_LOGI(TAG, "mic level rms=%d (speech>=%d, silence<%d) at %u ms",
-                     rms, JARVIS_RMS_SPEECH, JARVIS_RMS_SILENCE,
+                     rms, s_rms_speech, s_rms_silence,
                      (unsigned)elapsed_ms);
             next_level_log_ms += 1000;
         }
@@ -156,10 +177,10 @@ static void capture_task(void *arg)
             }
             s_mic_level = s_mic_level * 0.4f + lv * 0.6f;
         }
-        if (rms >= JARVIS_RMS_SPEECH) {
+        if (rms >= s_rms_speech) {
             speech_seen = true;
             silence_ms = 0;
-        } else if (rms < JARVIS_RMS_SILENCE) {
+        } else if (rms < s_rms_silence) {
             silence_ms += frame_ms;
         }
 
@@ -247,6 +268,11 @@ void jarvis_audio_set_volume(int percent)
     bsp_audio_set_volume(percent);
 }
 
+void jarvis_audio_set_mic_sensitivity(int percent)
+{
+    apply_mic_sensitivity(percent);
+}
+
 /* ---------------- init ---------------------------------------------------- */
 
 esp_err_t jarvis_audio_init(void)
@@ -259,6 +285,7 @@ esp_err_t jarvis_audio_init(void)
 
     const jarvis_settings_t *cfg = jarvis_settings();
     bsp_audio_set_volume(cfg ? cfg->volume : 75);
+    apply_mic_sensitivity(cfg ? cfg->mic_sensitivity : 65);
 
     s_play_buf = xStreamBufferCreate(JARVIS_TTS_RING_BYTES, 1);
     if (!s_play_buf) {

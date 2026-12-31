@@ -45,6 +45,7 @@ static void sntp_start_once(void);
 
 static bool s_connected;
 static bool s_started;
+static char s_ip[16];   /* last assigned IPv4 as text ("" when down) */
 static bool s_want_join;   /* credentials present -> join on STA_START     */
 static int  s_join_fails;  /* consecutive failed join attempts             */
 
@@ -108,6 +109,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         wifi_event_sta_disconnected_t *ev = (wifi_event_sta_disconnected_t *)data;
         int reason = ev ? ev->reason : 0;
         s_connected = false;
+        s_ip[0] = '\0';
         jarvis_state_conn(false, false);
         if (!s_want_join) {
             return;                       /* scan kick or idle: stay quiet */
@@ -136,6 +138,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         ESP_LOGI(TAG, "got ip: " IPSTR, IP2STR(&ev->ip_info.ip));
+        snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
         s_join_fails = 0;
         s_connected = true;
         jarvis_state_conn(true, false);
@@ -269,6 +272,24 @@ esp_err_t jarvis_wifi_start(const char *ssid, const char *pass)
 bool jarvis_wifi_connected(void) { return s_connected; }
 bool jarvis_wifi_started(void)   { return s_started; }
 
+bool jarvis_wifi_ip4(char *out, size_t cap)
+{
+    if (!s_ip[0]) {
+        return false;
+    }
+    strlcpy(out, s_ip, cap);
+    return true;
+}
+
+int8_t jarvis_wifi_rssi(void)
+{
+    wifi_ap_record_t ap;
+    if (s_connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        return (int8_t)ap.rssi;
+    }
+    return 0;   /* 0 dBm = unknown, not a plausible link value */
+}
+
 esp_err_t jarvis_wifi_scan(jarvis_wifi_ap_t *out, size_t *cnt, size_t max)
 {
     if (!s_started) {
@@ -361,6 +382,9 @@ esp_err_t jarvis_wifi_start(const char *ssid, const char *pass)
 
 bool jarvis_wifi_connected(void) { return false; }
 bool jarvis_wifi_started(void)   { return false; }
+
+bool jarvis_wifi_ip4(char *out, size_t cap) { (void)out; (void)cap; return false; }
+int8_t jarvis_wifi_rssi(void) { return 0; }
 
 esp_err_t jarvis_wifi_scan(jarvis_wifi_ap_t *out, size_t *cnt, size_t max)
 {

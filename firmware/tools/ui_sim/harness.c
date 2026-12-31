@@ -41,6 +41,8 @@ esp_err_t bsp_display_flush(int x0, int y0, int x1, int y1)
     (void)x0; (void)y0; (void)x1; (void)y1;
     return ESP_OK;
 }
+static int g_backlight = 80;
+void bsp_display_backlight_pct(int percent) { g_backlight = percent; }
 
 /* --------------------------------------------------------------- state -- */
 static jarvis_snapshot_t g_snap;
@@ -50,6 +52,8 @@ void jarvis_state_touch_pulse(void) { }
 /* --------------------------------------------------------------- audio -- */
 static float g_level;
 float jarvis_audio_mic_level(void) { return g_level; }
+void jarvis_audio_set_volume(int percent) { (void)percent; }
+void jarvis_audio_set_mic_sensitivity(int percent) { (void)percent; }
 
 /* --------------------------------------------------------------- turn -- */
 void jarvis_turn_toggle(void) { }
@@ -74,6 +78,21 @@ esp_err_t jarvis_settings_set_tz(const char *tz)
     strlcpy(g_cfg.tz, tz, sizeof(g_cfg.tz));
     return ESP_OK;
 }
+esp_err_t jarvis_settings_set_volume(int volume)
+{
+    g_cfg.volume = volume;
+    return ESP_OK;
+}
+esp_err_t jarvis_settings_set_brightness(int percent)
+{
+    g_cfg.brightness = percent;
+    return ESP_OK;
+}
+esp_err_t jarvis_settings_set_mic_sensitivity(int percent)
+{
+    g_cfg.mic_sensitivity = percent;
+    return ESP_OK;
+}
 esp_err_t jarvis_settings_set_open_line(bool on)
 {
     g_cfg.open_line = on;
@@ -82,6 +101,16 @@ esp_err_t jarvis_settings_set_open_line(bool on)
 
 /* ---------------------------------------------------------------- wifi -- */
 bool jarvis_wifi_started(void) { return true; }
+bool jarvis_wifi_connected(void) { return g_snap.wifi_connected; }
+bool jarvis_wifi_ip4(char *out, size_t cap)
+{
+    if (!g_snap.wifi_connected) {
+        return false;
+    }
+    strlcpy(out, "192.168.50.212", cap);
+    return true;
+}
+int8_t jarvis_wifi_rssi(void) { return g_snap.wifi_connected ? -53 : 0; }
 esp_err_t jarvis_wifi_start(const char *ssid, const char *pass)
 {
     (void)ssid; (void)pass;
@@ -104,9 +133,15 @@ esp_err_t jarvis_wifi_scan(jarvis_wifi_ap_t *out, size_t *cnt, size_t max)
 esp_err_t jarvis_ws_start(const char *url) { (void)url; return ESP_OK; }
 
 /* ----------------------------------------------------------------- ota -- */
-static const char *g_version = "0.1.18";
+static const char *g_version = "0.1.19";
 const char *jarvis_ota_running_version(void) { return g_version; }
 bool jarvis_ota_check_async(void) { return true; }
+
+/* ------------------------------------------------- misc idf stubs ------- */
+int64_t esp_timer_get_time(void) { return (int64_t)7320 * 1000000; }  /* 2h02m */
+uint32_t heap_caps_get_free_size(uint32_t caps) { (void)caps; return 184 * 1024; }
+void esp_restart(void) { printf("[stub] esp_restart\n"); }
+esp_err_t nvs_flash_erase(void) { printf("[stub] nvs_flash_erase\n"); return 0; }
 
 /* ============================ the real renderer =========================== */
 #include "jarvis_ui.c"
@@ -131,6 +166,13 @@ static void frame(jarvis_state_t st, float t, float level, const char *name)
     dump(name);
 }
 
+static void set_frame(float t, float level, const char *name)
+{
+    s_tick += 50;
+    draw_settings(s_fb, &g_snap, t, level);
+    dump(name);
+}
+
 int main(void)
 {
     setenv("TZ", "UTC", 1);
@@ -143,10 +185,13 @@ int main(void)
     strlcpy(g_cfg.conversation, "jarvis", sizeof(g_cfg.conversation));
     strlcpy(g_cfg.tz, "UTC", sizeof(g_cfg.tz));
     g_cfg.volume = 75;
+    g_cfg.brightness = 80;
+    g_cfg.mic_sensitivity = 65;
     g_cfg.open_line = true;
 
     g_snap.wifi_connected = true;
     g_snap.ws_connected = true;
+    g_snap.last_total_seconds = 2.9f;
 
     bg_init();
 
@@ -174,29 +219,46 @@ int main(void)
     g_snap.ws_connected = true;
     g_snap.error[0] = '\0';
 
-    /* settings sheet */
+    /* settings: the approved design4 sub-page system, driven through real
+     * taps so the hit rects are verified too.                              */
     open_settings();
-    s_tick += 50;
-    draw_settings(s_fb, &g_snap, 1.0f);
-    dump("settings_net");
+    set_frame(1.0f, 0.2f, "set_overview");
 
-    /* pick network 0, type a password via taps (verifies hit rects) */
-    settings_tap(400, SET_LIST_Y0 + 20);          /* select first AP       */
-    settings_tap(400, SET_PASS_Y + 50);           /* focus password field  */
-    for (int i = 0; i < 4; i++) {
-        settings_tap(16 + 3 * (74 + 4) + 37, KBD_Y0 + 3 * (60 + 6) + 30);
-    }
-    s_press.until = xTaskGetTickCount() + 100;    /* keep press glow alive */
-    s_tick += 50;
-    draw_settings(s_fb, &g_snap, 2.0f);
-    dump("settings_typed");
+    settings_tap(400, ROW_Y0 + 20);                 /* Network row -> scan */
+    set_frame(1.5f, 0.2f, "set_network");
 
-    /* timezone field + keyboard focus */
-    settings_tap(400, SET_TZ_Y + 50);
-    s_tick += 50;
-    draw_settings(s_fb, &g_snap, 3.0f);
-    dump("settings_tz");
+    settings_tap(400, ROW_Y0 + 20);                 /* Wi-Fi row -> picker */
+    settings_tap(400, ROW_Y0 + 20);                 /* select first AP     */
+    settings_tap(688, 930);                         /* keyboard 'p'        */
+    s_press.until = xTaskGetTickCount() + 100;      /* keep press glow     */
+    set_frame(2.0f, 0.2f, "set_wifi");
 
-    printf("done\n");
+    settings_tap(60, 60);                           /* chevron -> network  */
+    settings_tap(400, ROW_Y0 + 2 * ROW_H + 20);     /* Server row -> editor */
+    set_frame(2.5f, 0.2f, "set_server");
+
+    settings_tap(60, 60);                           /* chevron -> network  */
+    settings_tap(60, 60);                           /* chevron -> overview */
+    settings_tap(400, ROW_Y0 + ROW_H + 20);         /* Voice row           */
+    settings_tap(430, 406);                         /* mic sensitivity slider */
+    set_frame(3.0f, 0.55f, "set_voice");
+
+    settings_tap(60, 60);
+    settings_tap(400, ROW_Y0 + 2 * ROW_H + 20);     /* Sound row           */
+    set_frame(3.5f, 0.40f, "set_sound");
+
+    settings_tap(60, 60);
+    settings_tap(400, ROW_Y0 + 3 * ROW_H + 20);     /* Display row         */
+    set_frame(4.0f, 0.2f, "set_display");
+
+    settings_tap(400, 440);                         /* Time zone row -> editor */
+    set_frame(4.5f, 0.2f, "set_tz");
+
+    settings_tap(60, 60);                           /* chevron -> display  */
+    settings_tap(60, 60);                           /* chevron -> overview */
+    settings_tap(400, ROW_Y0 + 4 * ROW_H + 20);     /* System row          */
+    set_frame(5.0f, 0.2f, "set_system");
+
+    printf("done (backlight stub at %d%%)\n", g_backlight);
     return 0;
 }

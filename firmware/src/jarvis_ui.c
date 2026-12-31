@@ -13,9 +13,11 @@
  *   one glass pill at the bottom: mic dot + a single line of speech.
  *   No bars, no tiles, no dashboard chrome.
  *
- * Settings keeps the proven sheet (scan list, on-screen keyboard, fields)
- * restyled to the same language; geometry is declared once so drawing and
- * hit-testing can never drift.
+ * Settings is the approved design4 sub-page system: a floating glass sheet
+ * with an overview (Network / Voice / Sound / Display / System chip rows)
+ * and real sub-pages — sliders wired to volume / mic sensitivity / backlight,
+ * toggles wired to Open Line, editors wired to SSID / brain URL / wake word /
+ * timezone. Geometry is declared once so drawing and hit-testing cannot drift.
  */
 #include "jarvis_ui.h"
 #include "jarvis_config.h"
@@ -104,21 +106,31 @@ static void fill_thin(uint16_t *fb, int x0, int y0, int x1, int y1, uint16_t c)
     fill_rect(fb, x0, y0, x1 - 1, y1 - 1, c);
 }
 
-/* Anti-aliased rounded rectangle: translucent fill + hairline border. */
+/* Anti-aliased rounded rectangle: translucent fill + hairline border.
+ * Corner math: each row in a corner band is inset by r minus the circle
+ * chord at that row, so the outline is a true convex arc (no bracket
+ * artifacts, and r = height/2 gives a proper stadium shape).            */
 static void rounded_rect(uint16_t *fb, int x0, int y0, int x1, int y1, int r,
                          uint16_t fillc, int fill_a, uint16_t edgec, int edge_a)
 {
+    if (r < 0) r = 0;
+    int maxr = (y1 - y0) / 2;
+    if ((x1 - x0) / 2 < maxr) maxr = (x1 - x0) / 2;
+    if (r > maxr) r = maxr;
+
     for (int y = y0; y < y1; y++) {
-        int dy = 0;
-        if (y < y0 + r) {
-            dy = y0 + r - y;
-        } else if (y >= y1 - r) {
-            dy = y - (y1 - r - 1);
+        int dy;
+        if (r > 0 && y < y0 + r) {
+            dy = y0 + r - 1 - y;              /* r-1 .. 0 (top band)     */
+        } else if (r > 0 && y >= y1 - r) {
+            dy = y - (y1 - r);                /* 0 .. r-1 (bottom band)  */
+        } else {
+            dy = -1;
         }
         int inset = 0;
-        if (dy > 0) {
-            float yy = (float)r - dy + 0.5f;
-            inset = r - (int)sqrtf((float)r * r - yy * yy);
+        if (dy >= 0) {
+            float dd = (float)dy + 0.5f;
+            inset = r - (int)lroundf(sqrtf((float)r * r - dd * dd));
             if (inset < 0) inset = 0;
         }
         for (int x = x0 + inset; x < x1 - inset; x++) {
@@ -130,7 +142,13 @@ static void rounded_rect(uint16_t *fb, int x0, int y0, int x1, int y1, int r,
         }
     }
     if (edge_a > 0) {
-        for (int x = x0; x < x1; x++) {
+        int inset0 = 0;
+        if (r > 0) {
+            float dd = (float)r - 0.5f;
+            inset0 = r - (int)lroundf(sqrtf((float)r * r - dd * dd));
+            if (inset0 < 0) inset0 = 0;
+        }
+        for (int x = x0 + inset0; x < x1 - inset0; x++) {
             px_a(fb, x, y0, edgec, edge_a);
             px_a(fb, x, y1 - 1, edgec, edge_a);
         }
@@ -488,36 +506,57 @@ static void draw_main(uint16_t *fb, const jarvis_snapshot_t *s, float t,
 }
 
 /* -------------------------------------------------- on-panel settings ------
- * The proven setup sheet (scan list + keyboard + fields), restyled to the
- * aurora language. Geometry is shared between drawing and hit-testing.     */
+ * The approved aurora settings design (design4 s1..s4): a floating glass
+ * sheet over the live scene, icon-chip rows with live values, sub-pages for
+ * Overview / Network / Voice / Sound / Display / System, and the keyboard
+ * only where text must actually be typed. Every control is wired to a real
+ * setting. Geometry is declared once so drawing and hit-testing cannot drift.
+ */
 
-#define SET_LIST_Y0   150
-#define SET_ROW_H     84
-#define SET_MAX_ROWS  4
-#define SET_PASS_Y    500
-#define SET_URL_Y     600
-#define SET_TZ_Y      700
-#define SET_APPLY_Y   796
-#define KBD_Y0        890
-#define KBD_KEY_W     74
-#define KBD_KEY_H     60
-#define KBD_ROW_STEP  (KBD_KEY_H + 6)
+#include "esp_system.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "nvs_flash.h"
+
+#define PAGE_OVERVIEW 0
+#define PAGE_NETWORK  1
+#define PAGE_VOICE    2
+#define PAGE_SOUND    3
+#define PAGE_DISPLAY  4
+#define PAGE_SYSTEM   5
+#define PAGE_WIFI     6   /* network picker + keyboard   */
+#define PAGE_SERVER   7   /* brain url editor + keyboard */
+#define PAGE_CONV     8   /* wake word editor + keyboard */
+#define PAGE_TZ       9   /* time zone editor + keyboard */
+#define PAGE_COUNT    10
+
+#define SHEET_X0 60
+#define SHEET_X1 740
+#define SHEET_Y0 168
+#define SHEET_Y1 950             /* normal pages                            */
+#define SHEET_Y1_MID 950         /* text editors above the keyboard       */
+#define SHEET_Y1_KBD 1240        /* the wifi picker page carries the keyboard */
+
+#define ROW_X0 92
+#define ROW_X1 708
+#define ROW_H 112
+#define ROW_Y0 212
 
 static volatile bool s_set_open;
-
-static int           s_field;          /* 0 = wifi password, 1 = brain url, 2 = timezone */
-static char          s_pass[65];
-static char          s_url[161];
-static char          s_tz[33];
-static bool          s_shift;          /* one-shot uppercase               */
+static int  s_page;
+static char s_pass[65];
+static char s_url[161];
+static char s_conv[49];
+static char s_tz[33];
+static bool s_shift;                     /* one-shot uppercase */
 static jarvis_wifi_ap_t s_aps[8];
-static size_t          s_apcnt;
-static volatile bool  s_scanning;
-static int            s_sel = -1;       /* selected scan index              */
-static const char    *s_set_msg;
-static TickType_t     s_set_msg_until;
-/* Visual press feedback: the key that was just tapped lights up until this
- * tick. Without it the keyboard gives no answer at all - "dead glass".    */
+static size_t s_apcnt;
+static volatile bool s_scanning;
+static int s_sel = -1;                   /* selected scan index */
+static const char *s_set_msg;
+static TickType_t s_set_msg_until;
+static TickType_t s_reset_armed_until;   /* factory reset two-step */
+/* Visual press feedback: the control just tapped lights up briefly. */
 static struct { int x0, y0, x1, y1; TickType_t until; } s_press;
 
 static void set_msg(const char *m)
@@ -526,6 +565,258 @@ static void set_msg(const char *m)
     s_set_msg_until = xTaskGetTickCount() + pdMS_TO_TICKS(6000);
 }
 
+/* ------------------------------------------------------------- small bits */
+static void clock_time(char out[8])
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    if (now > 1700000000 && localtime_r(&now, &tm)) {
+        snprintf(out, 8, "%02d:%02d", tm.tm_hour, tm.tm_min);
+    } else {
+        strlcpy(out, "--:--", 8);
+    }
+}
+
+static void draw_chip(uint16_t *fb, int y, uint16_t color, int icon)
+{
+    rounded_rect(fb, ROW_X0, y + 30, ROW_X0 + 44, y + 74, 14, color, 235, color, 0);
+    uint16_t c = RGB565(16, 22, 36);            /* dark icon on the chip */
+    int cx = ROW_X0 + 22, cy = y + 52;
+    switch (icon) {
+    case 0: {                                   /* wifi: dot + two thick arcs */
+        disc_aa(fb, cx, cy + 10, 3.4f, c, 255);
+        const float rr[2] = { 9.0f, 15.0f };
+        for (int a = 0; a < 2; a++) {
+            for (int deg = -140; deg <= -40; deg += 3) {
+                float rad = (float)deg * (float)M_PI / 180.0f;
+                int x = cx + (int)lroundf(rr[a] * cosf(rad));
+                int yy = cy + 10 + (int)lroundf(rr[a] * sinf(rad));
+                px_a(fb, x, yy, c, 255);
+                px_a(fb, x, yy + 1, c, 200);
+            }
+        }
+        break;
+    }
+    case 1: {                                   /* microphone capsule */
+        rounded_rect(fb, cx - 7, cy - 14, cx + 7, cy + 4, 7, c, 255, c, 0);
+        fill_rect(fb, cx - 2, cy + 4, cx + 2, cy + 11, c);
+        fill_rect(fb, cx - 5, cy + 11, cx + 5, cy + 13, c);
+        break;
+    }
+    case 2:                                     /* display outline */
+        rounded_rect(fb, cx - 12, cy - 9, cx + 12, cy + 9, 4, c, 0, c, 235);
+        break;
+    case 3: {                                   /* info "i": dot + stem */
+        disc_aa(fb, cx, cy - 10, 3.0f, c, 255);
+        fill_rect(fb, cx - 2, cy - 4, cx + 2, cy + 11, c);
+        break;
+    }
+    case 4: {                                   /* swap arrows */
+        fill_rect(fb, cx - 10, cy - 7, cx + 6, cy - 4, c);
+        fill_rect(fb, cx - 6, cy + 4, cx + 10, cy + 7, c);
+        for (int i = 0; i < 5; i++) {           /* right head */
+            px_a(fb, cx + 6 + i, cy - 8 + i, c, 235);
+            px_a(fb, cx + 6 + i, cy - i, c, 235);
+        }
+        for (int i = 0; i < 5; i++) {           /* left head */
+            px_a(fb, cx - 6 - i, cy + 3 - i, c, 235);
+            px_a(fb, cx - 6 - i, cy + 11 - i, c, 235);
+        }
+        break;
+    }
+    case 5: {                                   /* hash */
+        int tw = text_w("#", 1, 0);
+        draw_text_aa(fb, cx - tw / 2, cy - jf_ascent[1] / 2, "#", c, 1, 0);
+        break;
+    }
+    case 6: {                                   /* clock */
+        for (int deg = 0; deg < 360; deg += 3) {
+            float rad = (float)deg * (float)M_PI / 180.0f;
+            px_a(fb, cx + (int)lroundf(10.0f * cosf(rad)),
+                 cy + (int)lroundf(10.0f * sinf(rad)), c, 235);
+        }
+        fill_rect(fb, cx, cy - 7, cx + 1, cy + 1, c);
+        fill_rect(fb, cx, cy, cx + 6, cy + 1, c);
+        break;
+    }
+    case 7:                                     /* memory chip */
+        rounded_rect(fb, cx - 10, cy - 10, cx + 10, cy + 10, 4, c, 235, c, 0);
+        break;
+    case 8:                                     /* check */
+        for (int i = 0; i < 7; i++) {
+            px_a(fb, cx - 9 + i, cy + 1 + i, c, 255);
+            px_a(fb, cx - 9 + i, cy + 2 + i, c, 255);
+        }
+        for (int i = 0; i < 11; i++) {
+            px_a(fb, cx - 3 + i, cy + 7 - i, c, 255);
+            px_a(fb, cx - 3 + i, cy + 6 - i, c, 255);
+        }
+        break;
+    case 9: {                                   /* speaker: box + wedge */
+        fill_rect(fb, cx - 11, cy - 4, cx - 6, cy + 4, c);
+        for (int i = 0; i < 9; i++) {
+            fill_rect(fb, cx - 5 + i, cy - 7 + i / 2, cx - 4 + i, cy + 7 - i / 2, c);
+        }
+        break;
+    }
+    }
+}
+
+static void draw_row(uint16_t *fb, int y, uint16_t chipc, int icon,
+                     const char *title, const char *value)
+{
+    draw_chip(fb, y, chipc, icon);
+    draw_text_aa(fb, 148, y + 34, title, C_TEXT_HI, 1, 1);
+    if (value && value[0]) {
+        int vw = text_w(value, 0, 2);
+        draw_text_aa(fb, ROW_X1 - vw, y + 40, value, C_TEXT_DIM, 0, 2);
+    }
+    fill_thin(fb, ROW_X0, y + ROW_H - 6, ROW_X1, y + ROW_H - 5, C_HAIR);
+}
+
+static void draw_label_value(uint16_t *fb, int y, const char *label, const char *value)
+{
+    draw_text_aa(fb, ROW_X0, y, label, C_TEXT_DIM, 0, 6);
+    if (value && value[0]) {
+        int vw = text_w(value, 0, 2);
+        draw_text_aa(fb, ROW_X1 - vw, y, value, C_TEXT, 0, 2);
+    }
+}
+
+static void draw_slider(uint16_t *fb, int y, int pct, uint16_t col)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    rounded_rect(fb, ROW_X0, y, ROW_X1, y + 12, 6, RGB565(38, 46, 62), 255, C_HAIR, 140);
+    int kx = ROW_X0 + 6 + (ROW_X1 - ROW_X0 - 12) * pct / 100;
+    rounded_rect(fb, ROW_X0, y, kx + 6, y + 12, 6, col, 235, col, 0);
+    glow_ring(fb, kx, y + 6, 12.0f, 22.0f, col, 70);
+    disc_aa(fb, kx, y + 6, 11.0f, C_TEXT_HI, 255);
+}
+
+static void draw_toggle(uint16_t *fb, int x, int y, bool on)
+{
+    rounded_rect(fb, x, y, x + 64, y + 32, 16,
+                 on ? C_GREEN : RGB565(38, 46, 62), on ? 210 : 255,
+                 on ? C_GREEN : C_KEY_EDGE, 220);
+    disc_aa(fb, on ? x + 46 : x + 18, y + 16, 11.0f, C_TEXT_HI, 255);
+}
+
+/* live mic waveform line (real level, not decoration) */
+static void draw_mic_line(uint16_t *fb, int y, float level, float t)
+{
+    for (int x = ROW_X0; x < ROW_X1; x += 2) {
+        float yy = (float)y
+                 + (5.0f + 22.0f * level) * sinf((float)x * 0.030f + t * 2.0f)
+                 + 7.0f * level * sinf((float)x * 0.090f + t * 3.1f);
+        px_a(fb, x, (int)yy, C_BLUE, 150);
+        px_a(fb, x, (int)yy + 1, C_BLUE, 70);
+    }
+}
+
+/* ---------------------------------------------------------------- keyboard */
+#define KBD_MAX 44
+#define KBD_KEY_W 60
+#define KBD_KEY_H 60
+#define KBD_ROW_STEP 66
+
+typedef struct { int x0, y0, x1, y1; char ch; int sp; } kbd_key_t;
+static kbd_key_t s_kbd[KBD_MAX];
+static int s_kbd_n;
+
+static const char *const kbd_special[] = {
+    "SHIFT", "@", ":", "/", ".", "-", "_", "DEL",
+};
+#define KBD_SPECIAL_N ((int)(sizeof(kbd_special) / sizeof(kbd_special[0])))
+
+static const char *const kbd_letters[3] = {
+    "qwertyuiop", "asdfghjkl", "zxcvbnm",
+};
+
+/* One layout table feeds both drawing and hit-testing. */
+static void kbd_build(int y0)
+{
+    static const int counts[4] = { 10, 9, 7, 10 };
+    static const int xstarts[4] = { 82, 112, 176, 82 };
+    s_kbd_n = 0;
+    int y = y0;
+    for (int r = 0; r < 4; r++) {
+        const char *src = (r < 3) ? kbd_letters[r] : "0123456789";
+        int x = xstarts[r];
+        for (int k = 0; k < counts[r]; k++) {
+            s_kbd[s_kbd_n++] = (kbd_key_t){ x, y, x + KBD_KEY_W, y + KBD_KEY_H, src[k], -1 };
+            x += KBD_KEY_W + 4;
+        }
+        y += KBD_ROW_STEP;
+    }
+    int sw = 77;
+    int x = 76;
+    for (int i = 0; i < KBD_SPECIAL_N; i++) {
+        s_kbd[s_kbd_n++] = (kbd_key_t){ x, y, x + sw, y + KBD_KEY_H, 0, i };
+        x += sw + 4;
+    }
+}
+
+static bool kbd_page(void)
+{
+    return s_page == PAGE_WIFI || s_page == PAGE_SERVER
+        || s_page == PAGE_CONV || s_page == PAGE_TZ;
+}
+
+/* Keyboard top edge per page: the wifi picker needs room for its rows, the
+ * text editors sit right above the keys. -1 = no keyboard on this page.   */
+static int kbd_y0(void)
+{
+    if (s_page == PAGE_WIFI) {
+        return 900;
+    }
+    if (kbd_page()) {
+        return 440;
+    }
+    return -1;
+}
+
+static char *kbd_field(void)
+{
+    if (s_page == PAGE_WIFI) return s_pass;
+    if (s_page == PAGE_SERVER) return s_url;
+    if (s_page == PAGE_CONV) return s_conv;
+    return s_tz;
+}
+static size_t kbd_field_maxlen(void)
+{
+    if (s_page == PAGE_WIFI) return sizeof(s_pass) - 1;
+    if (s_page == PAGE_SERVER) return sizeof(s_url) - 1;
+    if (s_page == PAGE_CONV) return sizeof(s_conv) - 1;
+    return sizeof(s_tz) - 1;
+}
+
+static void kbd_char(char c)
+{
+    char *f = kbd_field();
+    size_t maxlen = kbd_field_maxlen();
+    size_t n = strlen(f);
+    if (n >= maxlen) {
+        return;
+    }
+    if (s_shift && c >= 'a' && c <= 'z') {
+        c -= 32;
+        s_shift = false;
+    }
+    f[n] = c;
+    f[n + 1] = '\0';
+}
+
+static void kbd_del(void)
+{
+    char *f = kbd_field();
+    size_t n = strlen(f);
+    if (n) {
+        f[n - 1] = '\0';
+    }
+}
+
+/* --------------------------------------------------------------- scan task */
 static void scan_task(void *arg)
 {
     (void)arg;
@@ -567,7 +858,7 @@ static void start_scan(void)
     /* 20 KB stack: the esp_wifi remote scan path (RPC serialization +
      * esp_wifi_scan_get_ap_records plumbing) overflowed an 8 KB stack twice
      * with a stack-protection panic right after set_config (panel reboots
-     * during def use of the setup sheet). Cheap insurance here.          */
+     * during normal use of the setup sheet). Cheap insurance here.          */
     if (xTaskCreatePinnedToCore(scan_task, "ui_scan", 20480, NULL, 3, NULL, 1)
         != pdPASS) {
         s_scanning = false;
@@ -575,67 +866,74 @@ static void start_scan(void)
     }
 }
 
-static void kbd_char(char c)
+/* ----------------------------------------------------------------- actions */
+static void apply_wifi(void)
 {
-    char *f = (s_field == 0) ? s_pass : (s_field == 1) ? s_url : s_tz;
-    size_t maxlen = (s_field == 0) ? sizeof(s_pass) - 1
-                      : (s_field == 1) ? sizeof(s_url) - 1 : sizeof(s_tz) - 1;
-    size_t n = strlen(f);
-    if (n >= maxlen) {
+    if (s_sel < 0 || s_sel >= (int)s_apcnt) {
+        set_msg("tap a network first");
         return;
     }
-    if (s_shift && c >= 'a' && c <= 'z') {
-        c -= 32;
-        s_shift = false;
-    }
-    f[n] = c;
-    f[n + 1] = '\0';
+    jarvis_settings_set_wifi(s_aps[s_sel].ssid, s_pass);
+    jarvis_wifi_start(s_aps[s_sel].ssid, s_pass);
+    set_msg("connecting...");
 }
 
-static void kbd_del(void)
+static void apply_server(void)
 {
-    char *f = (s_field == 0) ? s_pass : (s_field == 1) ? s_url : s_tz;
-    size_t n = strlen(f);
-    if (n) {
-        f[n - 1] = '\0';
-    }
+    const jarvis_settings_t *c = jarvis_settings();
+    esp_err_t se = jarvis_settings_set_server(s_url, c->conversation);
+    ESP_LOGI(TAG, "brain url saved (%s): \"%s\"", esp_err_to_name(se), s_url);
+    jarvis_ws_start(jarvis_settings()->server_url);
+    set_msg(se == ESP_OK ? "brain link applying" : "url save failed");
 }
 
-static void apply_fields(void)
+static void apply_conv(void)
 {
-    if (s_field == 0) {
-        if (s_sel < 0 || s_sel >= (int)s_apcnt) {
-            set_msg("tap a network first");
-            return;
-        }
-        jarvis_settings_set_wifi(s_aps[s_sel].ssid, s_pass);
-        jarvis_wifi_start(s_aps[s_sel].ssid, s_pass);
-        set_msg("connecting...");
-    } else if (s_field == 1) {
-        const jarvis_settings_t *c = jarvis_settings();
-        esp_err_t se = jarvis_settings_set_server(s_url, c->conversation);
-        ESP_LOGI(TAG, "brain url saved (%s): \"%s\"", esp_err_to_name(se), s_url);
-        jarvis_ws_start(jarvis_settings()->server_url);
-        set_msg("brain link applying");
+    const jarvis_settings_t *c = jarvis_settings();
+    esp_err_t se = jarvis_settings_set_server(c->server_url, s_conv);
+    ESP_LOGI(TAG, "wake word saved (%s): \"%s\"", esp_err_to_name(se), s_conv);
+    jarvis_ws_start(jarvis_settings()->server_url);
+    set_msg(se == ESP_OK ? "wake word applied" : "wake word save failed");
+}
+
+static void apply_tz(void)
+{
+    esp_err_t se = jarvis_settings_set_tz(s_tz);
+    set_msg(se == ESP_OK ? "timezone applied" : "timezone save failed");
+}
+
+/* ------------------------------------------------------------- page values */
+static void net_value(char *out, size_t cap)
+{
+    const jarvis_settings_t *c = jarvis_settings();
+    snprintf(out, cap, "%s - %s", c->wifi_ssid[0] ? c->wifi_ssid : "(none)",
+             jarvis_wifi_connected() ? "connected" : "not connected");
+}
+
+static void server_value(char *out, size_t cap)
+{
+    const char *u = jarvis_settings()->server_url;
+    if (strncmp(u, "ws://", 5) == 0) {
+        u += 5;
+    } else if (strncmp(u, "wss://", 6) == 0) {
+        u += 6;
+    }
+    snprintf(out, cap, "%.40s", u);
+}
+
+static void uptime_value(char *out, size_t cap)
+{
+    int64_t up = esp_timer_get_time() / 1000000;
+    if (up >= 86400) {
+        snprintf(out, cap, "%dd %02dh", (int)(up / 86400), (int)((up / 3600) % 24));
+    } else if (up >= 3600) {
+        snprintf(out, cap, "%dh %02dm", (int)(up / 3600), (int)((up / 60) % 60));
     } else {
-        esp_err_t se = jarvis_settings_set_tz(s_tz);
-        set_msg(se == ESP_OK ? "timezone applied" : "timezone save failed");
+        snprintf(out, cap, "%dm", (int)(up / 60));
     }
 }
 
-static const char *const kbd_special[] = {
-    "SHIFT", "@", ":", "/", ".", "-", "_", "DEL",
-};
-#define KBD_SPECIAL_N ((int)(sizeof(kbd_special) / sizeof(kbd_special[0])))
-static int kbd_special_w(void)
-{
-    return (SCR_W - 32 - (KBD_SPECIAL_N - 1) * 4) / KBD_SPECIAL_N;
-}
-
-static const char *const kbd_letters[3] = {
-    "qwertyuiop", "asdfghjkl", "zxcvbnm",
-};
-
+/* ------------------------------------------------------------ page drawing */
 static void draw_button(uint16_t *fb, int x0, int y0, int x1, int y1,
                         uint16_t border, uint16_t textc, const char *label)
     /* aurora pill button: translucent rounded fill + hairline border */
@@ -657,133 +955,343 @@ static void draw_button(uint16_t *fb, int x0, int y0, int x1, int y1,
     draw_text_aa(fb, bx, ty, up, textc, 0, 2);
 }
 
-static void draw_settings(uint16_t *fb, const jarvis_snapshot_t *s, float t)
+static void draw_settings_header(uint16_t *fb, const char *title)
+{
+    rounded_rect(fb, 24, 30, 110, 92, 31, C_KEY, 235, C_PILL_EDGE, 190);
+    for (int i = 0; i < 14; i++) {              /* chevron */
+        px_a(fb, 74 - i, 48 + i, C_TEXT, 240);
+        px_a(fb, 74 - i, 74 - i, C_TEXT, 240);
+    }
+    draw_text_centered_aa(fb, 40, title, C_TEXT_HI, 0, 10);
+    char clk[8];
+    clock_time(clk);
+    int cw = text_w(clk, 0, 2);
+    draw_text_aa(fb, SCR_W - 24 - cw, 40, clk, C_TEXT_DIM, 0, 2);
+}
+
+static void draw_sheet(uint16_t *fb, int y1)
+{
+    rounded_rect(fb, SHEET_X0, SHEET_Y0, SHEET_X1, y1, 36,
+                 RGB565(20, 26, 42), 150, C_PILL_EDGE, 130);
+}
+
+static void draw_settings_overview(uint16_t *fb, const jarvis_snapshot_t *s)
+{
+    const jarvis_settings_t *c = jarvis_settings();
+    char v[64];
+
+    net_value(v, sizeof(v));
+    draw_row(fb, ROW_Y0, C_GREEN, 0, "Network", v);
+    snprintf(v, sizeof(v), "open line - %s", c->open_line ? "on" : "off");
+    draw_row(fb, ROW_Y0 + ROW_H, C_BLUE, 1, "Voice", v);
+    snprintf(v, sizeof(v), "volume %d%%", c->volume);
+    draw_row(fb, ROW_Y0 + 2 * ROW_H, C_AMBER, 9, "Sound", v);
+    snprintf(v, sizeof(v), "brightness %d%%", c->brightness);
+    draw_row(fb, ROW_Y0 + 3 * ROW_H, C_VIOLET, 2, "Display", v);
+    snprintf(v, sizeof(v), "FW %s", jarvis_ota_running_version());
+    draw_row(fb, ROW_Y0 + 4 * ROW_H, C_TEXT_DIM, 3, "System", v);
+
+    const char *foot;
+    uint16_t fc;
+    if (s->wifi_connected && s->ws_connected) {
+        foot = "ALL SERVICES ONLINE";
+        fc = RGB565(120, 200, 160);
+    } else if (s->wifi_connected) {
+        foot = "WIFI UP - BRAIN OFFLINE";
+        fc = C_AMBER;
+    } else {
+        foot = "OFFLINE - CHECK NETWORK";
+        fc = C_RED;
+    }
+    draw_text_centered_aa(fb, 880, foot, fc, 0, 8);
+}
+
+static void draw_settings_network(uint16_t *fb, const jarvis_snapshot_t *s)
+{
+    const jarvis_settings_t *c = jarvis_settings();
+    char v[64];
+
+    snprintf(v, sizeof(v), "%.30s", c->wifi_ssid[0] ? c->wifi_ssid : "(none)");
+    draw_row(fb, ROW_Y0, C_GREEN, 0, "Wi-Fi network", v);
+
+    int8_t rssi = jarvis_wifi_rssi();
+    if (rssi) {
+        snprintf(v, sizeof(v), "%d dBm", rssi);
+    } else {
+        strlcpy(v, "-", sizeof(v));
+    }
+    draw_row(fb, ROW_Y0 + ROW_H, C_BLUE, 4, "Signal", v);
+
+    server_value(v, sizeof(v));
+    draw_row(fb, ROW_Y0 + 2 * ROW_H, C_BLUE, 4, "Server", v);
+
+    if (jarvis_wifi_ip4(v, sizeof(v))) {
+        draw_row(fb, ROW_Y0 + 3 * ROW_H, C_TEXT_DIM, 5, "IP address", v);
+    } else {
+        draw_row(fb, ROW_Y0 + 3 * ROW_H, C_TEXT_DIM, 5, "IP address", "--");
+    }
+
+    /* status card */
+    int y = ROW_Y0 + 4 * ROW_H + 14;
+    uint16_t col;
+    const char *l1, *l2;
+    static char lat[48];
+    if (s->ws_connected) {
+        col = C_GREEN;
+        l1 = "connected to jarvis server";
+        if (s->last_total_seconds > 0.0f) {
+            snprintf(lat, sizeof(lat), "voice streaming - latency %d ms",
+                     (int)(s->last_total_seconds * 1000.0f));
+            l2 = lat;
+        } else {
+            l2 = "voice streaming";
+        }
+    } else if (s->wifi_connected) {
+        col = C_AMBER;
+        l1 = "wifi up - brain offline";
+        l2 = "check the brain url";
+    } else {
+        col = C_RED;
+        l1 = "offline";
+        l2 = "no wifi link";
+    }
+    rounded_rect(fb, ROW_X0, y, ROW_X1, y + 120, 20, col, 45, col, 220);
+    disc_aa(fb, ROW_X0 + 30, y + 36, 7.0f, col, 255);
+    draw_text_aa(fb, ROW_X0 + 56, y + 20, l1, C_TEXT_HI, 1, 1);
+    draw_text_aa(fb, ROW_X0 + 56, y + 66, l2, C_TEXT_DIM, 0, 2);
+}
+
+static void draw_settings_voice(uint16_t *fb, const jarvis_snapshot_t *s, float t,
+                                float level)
 {
     (void)s;
-    draw_background(fb);
-    draw_ribbons(fb, JVS_IDLE, 0.0f, t, 0.45f);   /* dimmed behind the sheet */
+    const jarvis_settings_t *c = jarvis_settings();
 
-    draw_button(fb, 24, 30, 190, 92, C_PILL_EDGE, C_TEXT, "BACK");
-    draw_button(fb, 200, 30, 470, 92,
-                jarvis_settings()->open_line ? C_GREEN : C_KEY_EDGE,
-                jarvis_settings()->open_line ? C_GREEN : C_FAINT,
-                jarvis_settings()->open_line ? "OPEN LINE ON" : "OPEN LINE OFF");
-    draw_button(fb, 480, 30, 610, 92, C_KEY_EDGE, C_BLUE, "UPDATE");
-    draw_button(fb, SCR_W - 180, 30, SCR_W - 24, 92, C_KEY_EDGE, C_BLUE, "RESCAN");
-    fill_thin(fb, 0, 116, SCR_W, 117, C_HAIR);
-
-    /* the floating glass sheet everything else sits on */
-    rounded_rect(fb, 16, 128, SCR_W - 16, SCR_H - 16, 36,
-                 RGB565(14, 20, 34), 130, C_PILL_EDGE, 110);
-
-    /* network rows — chip + name + rssi on hairline dividers */
-    int y = SET_LIST_Y0;
-    if (s_scanning) {
-        draw_text_aa(fb, 40, y + 24, "scanning ...", C_BLUE, 0, 4);
-        y += SET_ROW_H;
+    draw_label_value(fb, 204, "WAKE WORD", "");
+    rounded_rect(fb, ROW_X0, 240, ROW_X1, 312, 36, C_KEY, 235, C_BLUE, 210);
+    {
+        char quoted[54];
+        snprintf(quoted, sizeof(quoted), "\"%.40s\"", c->conversation);
+        int tw = text_w(quoted, 1, 2);
+        draw_text_aa(fb, (SHEET_X0 + SHEET_X1) / 2 - tw / 2, 258, quoted, C_TEXT_HI, 1, 2);
     }
-    for (int i = 0; i < (int)s_apcnt && i < SET_MAX_ROWS; i++) {
+
+    char v[16];
+    snprintf(v, sizeof(v), "%d%%", c->mic_sensitivity);
+    draw_label_value(fb, 350, "MICROPHONE SENSITIVITY", v);
+    draw_slider(fb, 400, c->mic_sensitivity, C_BLUE);
+    draw_mic_line(fb, 465, level, t);
+
+    draw_row(fb, 520, C_AMBER, 9, "Answer voice", "JARVIS");
+
+    /* auto-answer row = the real Open Line setting */
+    draw_chip(fb, 632, C_GREEN, 8);
+    draw_text_aa(fb, 148, 666, "Auto-answer", C_TEXT_HI, 1, 1);
+    draw_toggle(fb, 610, 672, c->open_line);
+    draw_text_aa(fb, 682, 676, c->open_line ? "on" : "off", C_TEXT_DIM, 0, 2);
+    fill_thin(fb, ROW_X0, 632 + ROW_H - 6, ROW_X1, 632 + ROW_H - 5, C_HAIR);
+}
+
+static void draw_settings_sound(uint16_t *fb, const jarvis_snapshot_t *s, float t,
+                                float level)
+{
+    const jarvis_settings_t *c = jarvis_settings();
+    char v[16];
+
+    snprintf(v, sizeof(v), "%d%%", c->volume);
+    draw_label_value(fb, 204, "VOLUME", v);
+    draw_slider(fb, 252, c->volume, C_BLUE);
+    draw_mic_line(fb, 330, level, t);
+
+    snprintf(v, sizeof(v), "%d%%", c->mic_sensitivity);
+    draw_label_value(fb, 400, "MICROPHONE SENSITIVITY", v);
+    draw_slider(fb, 448, c->mic_sensitivity, C_BLUE);
+
+    draw_text_aa(fb, ROW_X0, 540, "speaker output - tap the bar to set",
+                 C_TEXT_DIM, 0, 2);
+    (void)s;
+}
+
+static void draw_settings_display(uint16_t *fb, const jarvis_snapshot_t *s)
+{
+    (void)s;
+    const jarvis_settings_t *c = jarvis_settings();
+    char v[24];
+
+    snprintf(v, sizeof(v), "%d%%", c->brightness);
+    draw_label_value(fb, 204, "BRIGHTNESS", v);
+    draw_slider(fb, 252, c->brightness, C_VIOLET);
+    draw_text_aa(fb, ROW_X0, 330, "panel backlight - 0 blacks the screen",
+                 C_TEXT_DIM, 0, 2);
+
+    draw_row(fb, 400, C_VIOLET, 6, "Time zone", c->tz[0] ? c->tz : "UTC");
+}
+
+static void draw_settings_system(uint16_t *fb, const jarvis_snapshot_t *s)
+{
+    (void)s;
+    char v[48];
+
+    snprintf(v, sizeof(v), "%s", jarvis_ota_running_version());
+    draw_row(fb, ROW_Y0, C_TEXT_DIM, 3, "Firmware", v);
+
+    uptime_value(v, sizeof(v));
+    draw_row(fb, ROW_Y0 + ROW_H, C_BLUE, 6, "Uptime", v);
+
+    uint32_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    snprintf(v, sizeof(v), "%u KB", (unsigned)(heap / 1024));
+    draw_row(fb, ROW_Y0 + 2 * ROW_H, C_TEXT_DIM, 7, "Free memory", v);
+
+    /* the one amber action */
+    rounded_rect(fb, ROW_X0, 580, ROW_X1, 644, 32, RGB565(90, 62, 20), 210,
+                 C_AMBER, 235);
+    {
+        const char *lbl = "CHECK FOR UPDATE";
+        int tw = text_w(lbl, 1, 3);
+        draw_text_aa(fb, (ROW_X0 + ROW_X1) / 2 - tw / 2, 594, lbl, C_AMBER, 1, 3);
+    }
+    draw_text_aa(fb, ROW_X0, 654, "updates arrive over the air - never forced",
+                 C_TEXT_DIM, 0, 2);
+
+    draw_button(fb, ROW_X0, 700, 380, 764, C_KEY_EDGE, C_TEXT, "RESTART");
+    bool armed = (int64_t)xTaskGetTickCount() < (int64_t)s_reset_armed_until;
+    if (armed) {
+        rounded_rect(fb, 420, 700, ROW_X1, 764, 32, RGB565(110, 30, 30), 220,
+                     C_RED, 250);
+        const char *lbl = "TAP AGAIN TO ERASE";
+        int tw = text_w(lbl, 0, 2);
+        draw_text_aa(fb, (420 + ROW_X1) / 2 - tw / 2, 714, lbl, C_TEXT_HI, 0, 2);
+    } else {
+        draw_button(fb, 420, 700, ROW_X1, 764, C_RED, C_RED, "FACTORY RESET");
+    }
+
+    if (s_set_msg && (int64_t)xTaskGetTickCount() < (int64_t)s_set_msg_until) {
+        draw_text_aa(fb, ROW_X0, 790, s_set_msg, C_AMBER, 0, 2);
+    }
+}
+
+static void draw_settings_wifi(uint16_t *fb)
+{
+    int y = ROW_Y0;
+    if (s_scanning) {
+        draw_text_aa(fb, ROW_X0, y + 24, "scanning ...", C_BLUE, 0, 4);
+        y += ROW_H;
+    }
+    for (int i = 0; i < (int)s_apcnt && i < 4; i++) {
         if (i == s_sel) {
-            rounded_rect(fb, 24, y, SCR_W - 24, y + SET_ROW_H - 6, 20,
-                         RGB565(0, 92, 120), 160, C_BLUE, 220);
+            rounded_rect(fb, ROW_X0 - 8, y + 4, ROW_X1 + 8, y + ROW_H - 6, 18,
+                         RGB565(0, 92, 120), 150, C_BLUE, 200);
         }
-        rounded_rect(fb, 40, y + 18, 72, y + 50, 12, C_GREEN, 235, C_GREEN, 0);
         char buf[40];
         snprintf(buf, sizeof(buf), "%.28s", s_aps[i].ssid);
-        draw_text_aa(fb, 92, y + 22, buf, i == s_sel ? C_TEXT_HI : C_TEXT, 0, 3);
+        draw_row(fb, y, C_GREEN, 0, buf, "");
         char rssi[16];
         snprintf(rssi, sizeof(rssi), "%d dBm", s_aps[i].rssi);
         int rw = text_w(rssi, 0, 2);
-        draw_text_aa(fb, SCR_W - 44 - rw, y + 22, rssi, C_TEXT_DIM, 0, 2);
-        fill_thin(fb, 24, y + SET_ROW_H - 6, SCR_W - 24, y + SET_ROW_H - 5,
-                  C_HAIR);
-        y += SET_ROW_H;
+        draw_text_aa(fb, ROW_X1 - rw, y + 40, rssi, C_TEXT_DIM, 0, 2);
+        y += ROW_H;
     }
     if (!s_scanning && s_apcnt == 0) {
-        draw_text_aa(fb, 44, y + 24, "no networks yet", C_TEXT_DIM, 0, 3);
+        draw_text_aa(fb, ROW_X0, y + 24, "no networks yet - tap RESCAN",
+                     C_TEXT_DIM, 0, 3);
+        y += ROW_H;
     }
 
-    /* fields — glass bars */
-    draw_text_aa(fb, 24, SET_PASS_Y, "PASSWORD", C_TEXT_DIM, 0, 6);
-    rounded_rect(fb, 24, SET_PASS_Y + 34, SCR_W - 24, SET_PASS_Y + 86, 26,
-                 C_KEY, 235, s_field == 0 ? C_BLUE : C_KEY_EDGE, 210);
+    draw_text_aa(fb, ROW_X0, 700, "PASSWORD", C_TEXT_DIM, 0, 6);
+    rounded_rect(fb, ROW_X0, 734, ROW_X1, 790, 28, C_KEY, 235, C_BLUE, 210);
     {
         const char *txt = s_pass[0] ? s_pass : "(empty)";
-        draw_text_aa(fb, 44, SET_PASS_Y + 48, txt, C_TEXT, 0, 2);
-        if (s_field == 0 && (((int)(t * 2.0f)) & 1)) {   /* live caret */
-            int cx = 44 + text_w(txt, 0, 2) + 8;
-            fill_rect(fb, cx, SET_PASS_Y + 46, cx + 4, SET_PASS_Y + 78, C_TEXT_HI);
-        }
+        draw_text_aa(fb, ROW_X0 + 20, 748, txt, C_TEXT, 0, 2);
     }
 
-    draw_text_aa(fb, 24, SET_URL_Y, "BRAIN URL", C_TEXT_DIM, 0, 6);
-    rounded_rect(fb, 24, SET_URL_Y + 34, SCR_W - 24, SET_URL_Y + 86, 26,
-                 C_KEY, 235, s_field == 1 ? C_BLUE : C_KEY_EDGE, 210);
+    draw_button(fb, ROW_X0, 810, ROW_X1, 874, C_BLUE, C_TEXT_HI, "CONNECT");
+
+    if (s_set_msg && (int64_t)xTaskGetTickCount() < (int64_t)s_set_msg_until) {
+        draw_text_aa(fb, ROW_X0, 884, s_set_msg, C_AMBER, 0, 2);
+    }
+}
+
+static void draw_settings_text_page(uint16_t *fb, const char *label,
+                                    const char *value, const char *button)
+{
+    draw_text_aa(fb, ROW_X0, 204, label, C_TEXT_DIM, 0, 6);
+    rounded_rect(fb, ROW_X0, 244, ROW_X1, 300, 28, C_KEY, 235, C_BLUE, 210);
     {
-        const char *txt = s_url[0] ? s_url : "(empty)";
-        draw_text_aa(fb, 44, SET_URL_Y + 48, txt, C_TEXT, 0, 1);
-        if (s_field == 1 && (((int)(t * 2.0f)) & 1)) {
-            int cx = 44 + text_w(txt, 0, 1) + 8;
-            fill_rect(fb, cx, SET_URL_Y + 44, cx + 4, SET_URL_Y + 78, C_TEXT_HI);
+        const char *txt = value[0] ? value : "(empty)";
+        draw_text_aa(fb, ROW_X0 + 20, 258, txt, C_TEXT, 0, 1);
+        if (((int)(xTaskGetTickCount() / 300)) & 1) {   /* live caret */
+            int cx = ROW_X0 + 20 + text_w(txt, 0, 1) + 8;
+            fill_rect(fb, cx, 254, cx + 4, 294, C_TEXT_HI);
         }
     }
+    draw_button(fb, ROW_X0, 320, ROW_X1, 384, C_BLUE, C_TEXT_HI, button);
 
-    draw_text_aa(fb, 24, SET_TZ_Y, "TIME ZONE", C_TEXT_DIM, 0, 6);
-    rounded_rect(fb, 24, SET_TZ_Y + 34, SCR_W - 24, SET_TZ_Y + 86, 26,
-                 C_KEY, 235, s_field == 2 ? C_BLUE : C_KEY_EDGE, 210);
-    {
-        const char *txt = s_tz[0] ? s_tz : "UTC";
-        draw_text_aa(fb, 44, SET_TZ_Y + 48, txt, C_TEXT, 0, 2);
-        if (s_field == 2 && (((int)(t * 2.0f)) & 1)) {
-            int cx = 44 + text_w(txt, 0, 2) + 8;
-            fill_rect(fb, cx, SET_TZ_Y + 44, cx + 4, SET_TZ_Y + 78, C_TEXT_HI);
+    if (s_set_msg && (int64_t)xTaskGetTickCount() < (int64_t)s_set_msg_until) {
+        draw_text_aa(fb, ROW_X0, 394, s_set_msg, C_AMBER, 0, 2);
+    }
+}
+
+static void draw_keyboard(uint16_t *fb)
+{
+    for (int i = 0; i < s_kbd_n; i++) {
+        const kbd_key_t *k = &s_kbd[i];
+        if (k->sp < 0) {
+            char lbl[2] = { k->ch, '\0' };
+            draw_button(fb, k->x0, k->y0, k->x1, k->y1, C_KEY_EDGE, C_TEXT, lbl);
+        } else {
+            bool lit = (k->sp == 0 && s_shift);
+            draw_button(fb, k->x0, k->y0, k->x1, k->y1,
+                        lit ? C_BLUE : C_KEY_EDGE, lit ? C_BLUE : C_TEXT,
+                        kbd_special[k->sp]);
         }
     }
+}
 
-    draw_button(fb, 24, SET_APPLY_Y, SCR_W - 24, SET_APPLY_Y + 64,
-                s_field == 0 ? C_BLUE : C_KEY_EDGE, C_TEXT_HI,
-                s_field == 0 ? "CONNECT"
-                : (s_field == 1) ? "SAVE BRAIN URL" : "SAVE TIME ZONE");
+static void draw_settings(uint16_t *fb, const jarvis_snapshot_t *s, float t,
+                          float level)
+{
+    draw_background(fb);
+    draw_ribbons(fb, JVS_IDLE, 0.0f, t, 0.45f);   /* dimmed behind the sheet */
 
-    if (s_set_msg &&
-        (int)(xTaskGetTickCount() - s_set_msg_until) < 0) {
-        draw_text_aa(fb, 24, SET_APPLY_Y + 74, s_set_msg, C_AMBER, 0, 2);
+    static const char *const titles[PAGE_COUNT] = {
+        "SETTINGS", "NETWORK", "VOICE", "SOUND", "DISPLAY", "SYSTEM",
+        "NETWORK", "SERVER", "WAKE WORD", "TIME ZONE",
+    };
+    draw_settings_header(fb, titles[s_page]);
+
+    int sheet_y1 = SHEET_Y1;
+    if (s_page == PAGE_WIFI) {
+        sheet_y1 = SHEET_Y1_KBD;
+    } else if (s_page == PAGE_SERVER || s_page == PAGE_CONV || s_page == PAGE_TZ) {
+        sheet_y1 = SHEET_Y1_MID;
+    }
+    draw_sheet(fb, sheet_y1);
+
+    switch (s_page) {
+    case PAGE_OVERVIEW: draw_settings_overview(fb, s); break;
+    case PAGE_NETWORK:  draw_settings_network(fb, s); break;
+    case PAGE_VOICE:    draw_settings_voice(fb, s, t, level); break;
+    case PAGE_SOUND:    draw_settings_sound(fb, s, t, level); break;
+    case PAGE_DISPLAY:  draw_settings_display(fb, s); break;
+    case PAGE_SYSTEM:   draw_settings_system(fb, s); break;
+    case PAGE_WIFI:     draw_settings_wifi(fb); break;
+    case PAGE_SERVER:   draw_settings_text_page(fb, "BRAIN URL", s_url, "SAVE BRAIN URL"); break;
+    case PAGE_CONV:     draw_settings_text_page(fb, "WAKE WORD", s_conv, "SAVE WAKE WORD"); break;
+    case PAGE_TZ:       draw_settings_text_page(fb, "TIME ZONE", s_tz, "SAVE TIME ZONE"); break;
     }
 
-    /* ---------------- keyboard ---------------- */
-    int yk = KBD_Y0;
-    for (int r = 0; r < 3; r++) {
-        int count = strlen(kbd_letters[r]);
-        int row_w = count * KBD_KEY_W + (count - 1) * 4;
-        int x = (SCR_W - row_w) / 2;
-        for (int k = 0; k < count; k++) {
-            char lbl[2] = { kbd_letters[r][k], '\0' };
-            draw_button(fb, x, yk, x + KBD_KEY_W, yk + KBD_KEY_H, C_KEY_EDGE,
-                        C_TEXT, lbl);
-            x += KBD_KEY_W + 4;
-        }
-        yk += KBD_ROW_STEP;
-    }
-    /* digits */
-    int x = 16;
-    for (int i = 0; i < 10; i++) {
-        char lbl[2] = { (char)('0' + i), '\0' };
-        draw_button(fb, x, yk, x + KBD_KEY_W, yk + KBD_KEY_H, C_KEY_EDGE,
-                    C_TEXT, lbl);
-        x += KBD_KEY_W + 4;
-    }
-    yk += KBD_ROW_STEP;
-    /* special row: one table drives both drawing and hit-testing */
-    for (int i = 0; i < KBD_SPECIAL_N; i++) {
-        int x0 = 16 + i * (kbd_special_w() + 4);
-        bool lit = (i == 0 && s_shift);
-        draw_button(fb, x0, yk, x0 + kbd_special_w(), yk + KBD_KEY_H,
-                    lit ? C_BLUE : C_KEY_EDGE, lit ? C_BLUE : C_TEXT,
-                    kbd_special[i]);
+    if (kbd_page()) {
+        kbd_build(kbd_y0());
+        draw_keyboard(fb);
     }
 
-    /* press feedback: a thick bright frame around the key tapped <120ms ago */
-    if ((int)(xTaskGetTickCount() - s_press.until) < 0) {
+    /* RESCAN affordance on the picker page (header right side) */
+    if (s_page == PAGE_WIFI) {
+        draw_button(fb, 520, 30, 668, 92, C_KEY_EDGE, C_BLUE, "RESCAN");
+    }
+
+    /* press feedback: a bright frame around the control tapped <120 ms ago */
+    if ((int64_t)xTaskGetTickCount() < (int64_t)s_press.until) {
         for (int k = 0; k < 4; k++) {
             fill_thin(fb, s_press.x0 + k, s_press.y0 + k,
                       s_press.x1 - k, s_press.y0 + 1 + k, C_TEXT_HI);
@@ -797,144 +1305,234 @@ static void draw_settings(uint16_t *fb, const jarvis_snapshot_t *s, float t)
     }
 }
 
-/* -------------------------------------------------- settings taps --------- */
+/* ------------------------------------------------------------- settings taps */
+static void press_flash(int x0, int y0, int x1, int y1)
+{
+    s_press = (typeof(s_press)){ x0, y0, x1, y1,
+                                 xTaskGetTickCount() + pdMS_TO_TICKS(120) };
+}
+
+static bool in_rect(int px, int py, int x0, int y0, int x1, int y1)
+{
+    return px >= x0 && px < x1 && py >= y0 && py < y1;
+}
 
 static void settings_tap(uint16_t px, uint16_t py)
 {
-    if (px < 200 && py >= 30 && py <= 92) {
-        s_set_open = false;
-        s_sel = -1;
+    /* chevron: sub-page -> parent, overview -> close */
+    if (px < 120 && py >= 30 && py <= 92) {
+        static const int back[PAGE_COUNT] = {
+            -1, PAGE_OVERVIEW, PAGE_OVERVIEW, PAGE_OVERVIEW, PAGE_OVERVIEW,
+            PAGE_OVERVIEW, PAGE_NETWORK, PAGE_NETWORK, PAGE_VOICE, PAGE_DISPLAY,
+        };
+        int b = back[s_page];
+        if (b < 0) {
+            s_set_open = false;
+            s_sel = -1;
+        } else {
+            s_page = b;
+        }
         return;
     }
-    if (px >= SCR_W - 190 && py >= 30 && py <= 92) {
+
+    /* RESCAN on the picker page header */
+    if (s_page == PAGE_WIFI && in_rect(px, py, 520, 30, 668, 92)) {
         start_scan();
         return;
     }
-    if (px >= 200 && px < 470 && py >= 30 && py <= 92) {
-        esp_err_t e = jarvis_settings_set_open_line(!jarvis_settings()->open_line);
-        set_msg(e == ESP_OK
-                ? (jarvis_settings()->open_line ? "open line: on"
-                                                : "open line: off")
-                : "open line: save failed");
-        return;
-    }
-    if (px >= 476 && px < 614 && py >= 30 && py <= 92) {
-        if (jarvis_ota_check_async()) {
-            set_msg("checking for update...");
-        } else {
-            set_msg("update check busy");
+
+    /* keyboard pages first: keys own the bottom of the sheet */
+    if (kbd_page()) {
+        kbd_build(kbd_y0());
+        for (int i = 0; i < s_kbd_n; i++) {
+            const kbd_key_t *k = &s_kbd[i];
+            if (in_rect(px, py, k->x0 - 4, k->y0 - 3, k->x1 + 4, k->y1 + 3)) {
+                if (k->sp == 0) {
+                    s_shift = !s_shift;
+                } else if (k->sp == KBD_SPECIAL_N - 1) {
+                    kbd_del();
+                } else if (k->sp > 0) {
+                    kbd_char(kbd_special[k->sp][0]);
+                } else {
+                    kbd_char(k->ch);
+                }
+                press_flash(k->x0 - 4, k->y0 - 3, k->x1 + 4, k->y1 + 3);
+                return;
+            }
         }
-        return;
     }
 
-    /* network rows */
-    int y = SET_LIST_Y0;
-    for (int i = 0; i < (int)s_apcnt && i < SET_MAX_ROWS; i++) {
-        if (py >= y && py < y + SET_ROW_H - 6) {
-            s_sel = i;
-            s_field = 0;
+    switch (s_page) {
+    case PAGE_OVERVIEW:
+        for (int i = 0; i < 5; i++) {
+            if (in_rect(px, py, SHEET_X0, ROW_Y0 + i * ROW_H,
+                        SHEET_X1, ROW_Y0 + (i + 1) * ROW_H)) {
+                s_page = PAGE_NETWORK + i;
+                if (s_page == PAGE_NETWORK) {
+                    start_scan();
+                }
+                return;
+            }
+        }
+        return;
+
+    case PAGE_NETWORK:
+        if (in_rect(px, py, SHEET_X0, ROW_Y0, SHEET_X1, ROW_Y0 + ROW_H)) {
+            s_page = PAGE_WIFI;
+            start_scan();
             return;
         }
-        y += SET_ROW_H;
-    }
-
-    /* fields */
-    if (py >= SET_PASS_Y && py < SET_PASS_Y + 92) {
-        s_field = 0;
-        return;
-    }
-    if (py >= SET_URL_Y && py < SET_URL_Y + 92) {
-        s_field = 1;
-        return;
-    }
-    if (py >= SET_TZ_Y && py < SET_TZ_Y + 92) {
-        s_field = 2;
-        return;
-    }
-    /* apply */
-    if (py >= SET_APPLY_Y && py < SET_APPLY_Y + 64) {
-        apply_fields();
-        return;
-    }
-    if (py < KBD_Y0) {
-        return;
-    }
-
-    /* keyboard rows. Hit rects are expanded to touch each other (the 4 px
-     * gaps and 6 px row gaps are dead zones no finger should have to hit);
-     * every accepted key lights up for ~120 ms (s_press) so the keyboard
-     * ANSWERS the finger.                                              */
-    TickType_t now_t = xTaskGetTickCount();
-    int yk = KBD_Y0;
-    for (int r = 0; r < 3; r++) {
-        if (py >= yk - 3 && py < yk + KBD_KEY_H + 3) {
-            int count = strlen(kbd_letters[r]);
-            int row_w = count * KBD_KEY_W + (count - 1) * 4;
-            int x = (SCR_W - row_w) / 2;
-            for (int k = 0; k < count; k++) {
-                if (px >= x - 4 && px < x + KBD_KEY_W + 4) {
-                    kbd_char(kbd_letters[r][k]);
-                    s_press = (typeof(s_press)){ x - 4, yk - 3,
-                                                x + KBD_KEY_W + 4,
-                                                yk + KBD_KEY_H + 3,
-                                                now_t + pdMS_TO_TICKS(120) };
-                    return;
-                }
-                x += KBD_KEY_W + 4;
-            }
-        }
-        yk += KBD_ROW_STEP;
-    }
-    if (py >= yk - 3 && py < yk + KBD_KEY_H + 3) {
-        int x = 16;
-        for (int i = 0; i < 10; i++) {
-            if (px >= x - 4 && px < x + KBD_KEY_W + 4) {
-                kbd_char((char)('0' + i));
-                s_press = (typeof(s_press)){ x - 4, yk - 3,
-                                            x + KBD_KEY_W + 4,
-                                            yk + KBD_KEY_H + 3,
-                                            now_t + pdMS_TO_TICKS(120) };
-                return;
-            }
-            x += KBD_KEY_W + 4;
+        if (in_rect(px, py, SHEET_X0, ROW_Y0 + 2 * ROW_H,
+                    SHEET_X1, ROW_Y0 + 3 * ROW_H)) {
+            s_page = PAGE_SERVER;
+            return;
         }
         return;
-    }
-    yk += KBD_ROW_STEP;
-    if (py >= yk - 3 && py < yk + KBD_KEY_H + 3) {
-        for (int i = 0; i < KBD_SPECIAL_N; i++) {
-            int x0 = 16 + i * (kbd_special_w() + 4);
-            int x1 = x0 + kbd_special_w();
-            if (px >= x0 - 4 && px < x1 + 4) {
-                if (i == 0) {
-                    s_shift = !s_shift;
-                } else if (i == KBD_SPECIAL_N - 1) {
-                    kbd_del();
-                } else {
-                    kbd_char(kbd_special[i][0]);
-                }
-                s_press = (typeof(s_press)){ x0 - 4, yk - 3, x1 + 4,
-                                            yk + KBD_KEY_H + 3,
-                                            now_t + pdMS_TO_TICKS(120) };
+
+    case PAGE_WIFI:
+        for (int i = 0; i < (int)s_apcnt && i < 4; i++) {
+            if (in_rect(px, py, SHEET_X0, ROW_Y0 + i * ROW_H,
+                        SHEET_X1, ROW_Y0 + (i + 1) * ROW_H)) {
+                s_sel = i;
+                press_flash(SHEET_X0, ROW_Y0 + i * ROW_H, SHEET_X1,
+                            ROW_Y0 + (i + 1) * ROW_H);
                 return;
             }
         }
+        if (in_rect(px, py, ROW_X0, 810, ROW_X1, 874)) {
+            apply_wifi();
+            press_flash(ROW_X0, 810, ROW_X1, 874);
+            return;
+        }
         return;
+
+    case PAGE_SERVER:
+        if (in_rect(px, py, ROW_X0, 320, ROW_X1, 384)) {
+            apply_server();
+            press_flash(ROW_X0, 320, ROW_X1, 384);
+        }
+        return;
+
+    case PAGE_CONV:
+        if (in_rect(px, py, ROW_X0, 320, ROW_X1, 384)) {
+            apply_conv();
+            press_flash(ROW_X0, 320, ROW_X1, 384);
+        }
+        return;
+
+    case PAGE_TZ:
+        if (in_rect(px, py, ROW_X0, 320, ROW_X1, 384)) {
+            apply_tz();
+            press_flash(ROW_X0, 320, ROW_X1, 384);
+        }
+        return;
+
+    case PAGE_VOICE: {
+        if (in_rect(px, py, ROW_X0, 240, ROW_X1, 312)) {   /* wake word pill */
+            s_page = PAGE_CONV;
+            return;
+        }
+        if (in_rect(px, py, ROW_X0 - 10, 386, ROW_X1 + 10, 426)) {
+            int pct = (px - ROW_X0) * 100 / (ROW_X1 - ROW_X0);
+            if (jarvis_settings_set_mic_sensitivity(pct) == ESP_OK) {
+                jarvis_audio_set_mic_sensitivity(jarvis_settings()->mic_sensitivity);
+            }
+            press_flash(ROW_X0 - 10, 386, ROW_X1 + 10, 426);
+            return;
+        }
+        if (in_rect(px, py, 600, 652, 708, 696)) {  /* auto-answer */
+            esp_err_t e = jarvis_settings_set_open_line(!jarvis_settings()->open_line);
+            set_msg(e == ESP_OK
+                    ? (jarvis_settings()->open_line ? "auto-answer: on"
+                                                    : "auto-answer: off")
+                    : "auto-answer: save failed");
+            press_flash(600, 652, 708, 696);
+            return;
+        }
+        return;
+    }
+
+    case PAGE_SOUND: {
+        if (in_rect(px, py, ROW_X0 - 10, 238, ROW_X1 + 10, 278)) {
+            int pct = (px - ROW_X0) * 100 / (ROW_X1 - ROW_X0);
+            if (jarvis_settings_set_volume(pct) == ESP_OK) {
+                jarvis_audio_set_volume(jarvis_settings()->volume);
+            }
+            press_flash(ROW_X0 - 10, 238, ROW_X1 + 10, 278);
+            return;
+        }
+        if (in_rect(px, py, ROW_X0 - 10, 434, ROW_X1 + 10, 474)) {
+            int pct = (px - ROW_X0) * 100 / (ROW_X1 - ROW_X0);
+            if (jarvis_settings_set_mic_sensitivity(pct) == ESP_OK) {
+                jarvis_audio_set_mic_sensitivity(jarvis_settings()->mic_sensitivity);
+            }
+            press_flash(ROW_X0 - 10, 434, ROW_X1 + 10, 474);
+            return;
+        }
+        return;
+    }
+
+    case PAGE_DISPLAY: {
+        if (in_rect(px, py, ROW_X0 - 10, 238, ROW_X1 + 10, 278)) {
+            int pct = (px - ROW_X0) * 100 / (ROW_X1 - ROW_X0);
+            if (jarvis_settings_set_brightness(pct) == ESP_OK) {
+                bsp_display_backlight_pct(jarvis_settings()->brightness);
+            }
+            press_flash(ROW_X0 - 10, 238, ROW_X1 + 10, 278);
+            return;
+        }
+        if (in_rect(px, py, SHEET_X0, 400, SHEET_X1, 400 + ROW_H)) {
+            s_page = PAGE_TZ;
+            return;
+        }
+        return;
+    }
+
+    case PAGE_SYSTEM: {
+        if (in_rect(px, py, ROW_X0, 580, ROW_X1, 644)) {
+            if (jarvis_ota_check_async()) {
+                set_msg("checking for update...");
+            } else {
+                set_msg("update check busy");
+            }
+            press_flash(ROW_X0, 580, ROW_X1, 644);
+            return;
+        }
+        if (in_rect(px, py, ROW_X0, 700, 380, 764)) {
+            set_msg("restarting...");
+            press_flash(ROW_X0, 700, 380, 764);
+            esp_restart();
+            return;
+        }
+        if (in_rect(px, py, 420, 700, ROW_X1, 764)) {
+            if ((int64_t)xTaskGetTickCount() < (int64_t)s_reset_armed_until) {
+                set_msg("erasing everything...");
+                nvs_flash_erase();
+                esp_restart();
+            } else {
+                s_reset_armed_until = xTaskGetTickCount() + pdMS_TO_TICKS(5000);
+                set_msg("factory reset erases ALL settings - tap again");
+            }
+            press_flash(420, 700, ROW_X1, 764);
+            return;
+        }
+        return;
+    }
     }
 }
-
-/* --------------------------------------- main-screen tap routing ------------ */
 
 static void open_settings(void)
 {
     s_set_open = true;
+    s_page = PAGE_OVERVIEW;
     s_sel = -1;
+    s_shift = false;
+    s_apcnt = 0;
     const jarvis_settings_t *c = jarvis_settings();
     strlcpy(s_pass, c->wifi_pass, sizeof(s_pass));
     strlcpy(s_url, c->server_url, sizeof(s_url));
+    strlcpy(s_conv, c->conversation, sizeof(s_conv));
     strlcpy(s_tz, c->tz, sizeof(s_tz));
-    s_field = 0;
-    start_scan();
 }
 
 static void main_tap(uint16_t px, uint16_t py)
@@ -958,7 +1556,8 @@ void jarvis_ui_tap(uint16_t x, uint16_t y)
     static TickType_t last_key;
     TickType_t t = xTaskGetTickCount();
 
-    if (s_set_open && y >= KBD_Y0) {
+    int ky = s_set_open ? kbd_y0() : -1;
+    if (ky > 0 && y >= ky - 8) {
         if ((t - last_key) < pdMS_TO_TICKS(JARVIS_KBD_KEY_MS)) {
             return;
         }
@@ -1000,7 +1599,7 @@ static void ui_task(void *arg)
             if (level > 1.0f) level = 1.0f;
 
             if (s_set_open) {
-                draw_settings(fb, &snap, t);
+                draw_settings(fb, &snap, t, level);
             } else {
                 draw_main(fb, &snap, t, level);
             }
