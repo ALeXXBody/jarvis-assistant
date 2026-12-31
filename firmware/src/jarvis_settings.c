@@ -44,8 +44,6 @@ esp_err_t jarvis_settings_init(void)
         strlcpy(s_cfg.conversation, JARVIS_DEFAULT_CONVERSATION, sizeof(s_cfg.conversation));
         strlcpy(s_cfg.tz, "UTC", sizeof(s_cfg.tz));
         s_cfg.volume = 75;
-        s_cfg.brightness = 80;
-        s_cfg.mic_sensitivity = 65;
         s_cfg.open_line = JARVIS_DEFAULT_OPEN_LINE;
         apply_tz();
         return ESP_OK;
@@ -62,16 +60,6 @@ esp_err_t jarvis_settings_init(void)
         vol = 75;
     }
     s_cfg.volume = (int)vol;
-    int32_t bri = 80;
-    if (nvs_get_i32(h, "brightness", &bri) != ESP_OK) {
-        bri = 80;
-    }
-    s_cfg.brightness = (int)bri;
-    int32_t mic = 65;
-    if (nvs_get_i32(h, "mic_sens", &mic) != ESP_OK) {
-        mic = 65;
-    }
-    s_cfg.mic_sensitivity = (int)mic;
     uint8_t ol = JARVIS_DEFAULT_OPEN_LINE ? 1 : 0;
     nvs_get_u8(h, "open_line", &ol);
     s_cfg.open_line = ol != 0;
@@ -124,8 +112,6 @@ esp_err_t jarvis_settings_save(const jarvis_settings_t *s)
     nvs_set_str(h, "conversation", s->conversation);
     nvs_set_str(h, "tz", s->tz[0] ? s->tz : "UTC");
     nvs_set_i32(h, "volume", s->volume);
-    nvs_set_i32(h, "brightness", s->brightness);
-    nvs_set_i32(h, "mic_sens", s->mic_sensitivity);
     nvs_set_u8(h, "open_line", s->open_line ? 1 : 0);
     err = nvs_commit(h);
     nvs_close(h);
@@ -193,31 +179,5 @@ esp_err_t jarvis_settings_set_volume(int volume)
         volume = 100;
     }
     s.volume = volume;
-    return jarvis_settings_save(&s);
-}
-
-esp_err_t jarvis_settings_set_brightness(int percent)
-{
-    jarvis_settings_t s = s_cfg;
-    if (percent < 0) {
-        percent = 0;
-    }
-    if (percent > 100) {
-        percent = 100;
-    }
-    s.brightness = percent;
-    return jarvis_settings_save(&s);
-}
-
-esp_err_t jarvis_settings_set_mic_sensitivity(int percent)
-{
-    jarvis_settings_t s = s_cfg;
-    if (percent < 0) {
-        percent = 0;
-    }
-    if (percent > 100) {
-        percent = 100;
-    }
-    s.mic_sensitivity = percent;
     return jarvis_settings_save(&s);
 }

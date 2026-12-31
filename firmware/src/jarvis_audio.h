@@ -50,7 +50,6 @@ void jarvis_audio_set_openline_cb(jarvis_audio_barge_cb_t cb);
 
 /* 0..100, non-blocking. */
 void jarvis_audio_set_volume(int percent);
-void jarvis_audio_set_mic_sensitivity(int percent);
 
 /* Mic input level as an exponential average, 0..1 (1 ≈ loud speech).
  * UI polls this for the waveform ring; non-blocking. */

@@ -75,16 +75,6 @@ void bsp_display_backlight(bool on)
     ledc_update_duty(BSP_LCD_LEDC_MODE, BSP_LCD_LEDC_CH);
 }
 
-/* Backlight brightness 0..100 % (LEDC duty). 0 blacks the panel. */
-void bsp_display_backlight_pct(int percent)
-{
-    if (percent < 0) percent = 0;
-    if (percent > 100) percent = 100;
-    uint32_t duty = (BSP_LCD_LEDC_MAX * (uint32_t)percent) / 100;
-    ledc_set_duty(BSP_LCD_LEDC_MODE, BSP_LCD_LEDC_CH, duty);
-    ledc_update_duty(BSP_LCD_LEDC_MODE, BSP_LCD_LEDC_CH);
-}
-
 esp_err_t bsp_display_init(void)
 {
     if (s_ready) {

@@ -266,40 +266,6 @@ OTA self-check should hop it to 0.1.18; verify the aurora render on glass.
 v0.1.17 (the unauthorized LVGL experiment) is superseded — latest is 0.1.18;
 deleting the 0.1.17 release is a user decision.
 
-### P12 — SETTINGS REBUILD: approved design4 sub-pages (Dec 31, → v0.1.19)
-
-The user rejected the settings screen shipped in v0.1.18: a flat single sheet
-(scan list + fields + keyboard) that "looks nothing like" the approved design4
-sub-page mockups (tools/design4/s1_overview … s4_system). Rebuilt to match.
-
-New settings system in jarvis_ui.c (sub-page architecture):
-
-- Overview page: five chip rows (Network / Voice / Sound / Display / System)
-  with live values + status footer; each row opens its sub-page.
-- NETWORK: Wi-Fi / Signal / Server / IP rows + green status card (latency);
-  Wi-Fi row opens the picker (scan list, selection highlight, password field,
-  CONNECT, RESCAN, full keyboard); Server row opens the brain-URL editor.
-- VOICE: wake-word pill (opens editor), mic-sensitivity slider wired to a new
-  runtime RMS gate (jarvis_audio apply_mic_sensitivity), live mic waveform
-  line, auto-answer toggle = the real Open Line setting.
-- SOUND: volume + mic-sensitivity sliders. DISPLAY: backlight slider (new
-  bsp_display_backlight_pct, LEDC duty) + Time zone row → editor.
-- SYSTEM: firmware / uptime / free-memory rows, CHECK FOR UPDATE, RESTART,
-  two-step armed FACTORY RESET.
-- New settings keys: brightness (NVS "brightness", default 80),
-  mic_sensitivity (NVS "mic_sens", default 65); jarvis_wifi_ip4/rssi getters.
-- Geometry lesson: one layout table feeds draw + hit-test; rounded_rect corner
-  math rewritten (true convex arcs, no bracket artifacts); chips scaled to
-  44 px, rows 112 px, sheet 168–950 to match the mockup proportions.
-- ui_sim harness extended with idf stubs (esp_timer/heap_caps/system,
-  nvs_flash_erase) and drives every page through REAL settings_tap calls, so
-  the hit rects are verified too; 9 settings frames + 8 main frames rendered
-  and compared against s1–s4 before any release. Preview page refreshed
-  (old rejected settings_net/typed/tz frames removed from /var/www).
-
-Pending: full build + preflight + v0.1.19 release (push main BEFORE gh
-release create); panel still offline — verify on glass when it returns.
-
 ## Execution order
 
 A → E → C → tool-discipline (P1.5) → D (STT vad + graceful no-speech)

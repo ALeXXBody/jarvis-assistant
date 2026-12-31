@@ -62,7 +62,6 @@ extern "C" {
 esp_err_t bsp_display_init(void);
 uint16_t *bsp_display_framebuffer(void);
 void      bsp_display_backlight(bool on);
-void      bsp_display_backlight_pct(int percent);
 /* Push a dirty rectangle to the panel (needed when not direct-rendering). */
 esp_err_t bsp_display_flush(int x0, int y0, int x1, int y1);
 
