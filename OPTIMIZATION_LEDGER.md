@@ -300,6 +300,62 @@ New settings system in jarvis_ui.c (sub-page architecture):
 Pending: full build + preflight + v0.1.19 release (push main BEFORE gh
 release create); panel still offline — verify on glass when it returns.
 
+### P13 — THE OTA CRASH LOOP: what actually differs from the last good build (Dec 31, probes 0.1.20/21/22)
+
+Symptom: the panel (192.168.50.212) **installs** every new image — /log.txt shows
+`updating 0.1.17 -> 0.1.21 ... Writing to <ota_1> partition at offset 0x3f0000` —
+then dies ~4-6 s into the new boot, before Wi-Fi has an IP. The bootloader sees a
+PENDING_VERIFY image that never confirms, aborts it on the next reset and falls
+back to the other slot, so the panel returns as 0.1.17 every ~40 s. Nothing
+published since 0.1.18 has ever landed.
+
+Evidence:
+- Rollback semantics verified in IDF `bootloader_utility.c`: a new image boots
+  once in PENDING_VERIFY and the next reset aborts it. So every published image
+  DID boot, and none reached `jarvis_ota_mark_valid()`.
+- 0.1.18/0.1.19 (aurora UI) and 0.1.20/0.1.21 (reverted UI + diagnostics) die at
+  the same moment: ~5-8 s unreachable, back as 0.1.17 with uptime 6-9 s.
+- `sdkconfig` and `platformio.ini` are byte-identical between 86655a6 (v0.1.16)
+  and HEAD; `esptool image-info` shows the same entry point, segment layout and
+  flash mode/freq/size. Not a build-format or dependency regression.
+
+Two findings that changed the plan:
+
+1. **v0.1.17 is a phantom.** It was the unauthorized LVGL experiment: released,
+   flashed onto the panel, then reverted, and its release + tag deleted. Its tree
+   was never committed. The panel's "last known good" is a build we cannot
+   reproduce — the reproducible anchor is **86655a6 (v0.1.16)**.
+2. **The revert chain did not restore the proven UI.** `git revert f801d84` +
+   `git revert ecceed1` land `jarvis_ui.c` on the **e148d98** state (voice bars +
+   cards), not the 86655a6 state (reactor rings):
+   `git diff 86655a6..5a288d5 -- firmware/src/jarvis_ui.c` = 286 lines. So
+   0.1.20/0.1.21 were *not* the proven tree plus diagnostics — they still carried
+   UI changes, and the crash stage was never isolated.
+
+Diagnostic ladder (one variable per step):
+- **0.1.20** — 0.1.16-era tree + `jarvis_diag`, risky bring-up (log hook at the
+  top of `app_main`, Wi-Fi/WebUI before the BSP). Crashed.
+- **0.1.21** — same build with a remotely flippable `safeboot` NVS switch; boots
+  in the known-good order. Installed (per /log.txt) and still crashed.
+- **0.1.22** — **86655a6 exactly** + observability only: NVS breadcrumb committed
+  before every bring-up stage, `esp_reset_reason()`, boot counter, and the
+  auto-skip rule. Bring-up order, `mark_valid` timing and every other line
+  untouched.
+
+Auto-skip rule (`jarvis_diag.c`): a boot that never reached DONE, or that ended
+in PANIC/INT_WDT/TASK_WDT, makes the NEXT boot skip the stage it died in. The
+crash names itself and the panel still comes up reachable, so a diagnostic build
+cannot brick the panel. Skips persist until cleared with
+`/api/cmd {"action":"skips","value":false}`.
+
+Also caught: the 86655a6-era `release.sh` predates the preflight gate, so the
+first 0.1.22 build went out ungated. The probe branch now carries the current
+gated `release.sh` + `preflight.sh` and was rebuilt from a clean tree.
+
+Lesson (mechanical): a "baseline" is only a baseline if the diff against the
+anchor commit is empty — verify with `git diff <anchor>..<baseline> -- firmware/src`,
+never by reading revert commit messages.
+
 ## Execution order
 
 A → E → C → tool-discipline (P1.5) → D (STT vad + graceful no-speech)
