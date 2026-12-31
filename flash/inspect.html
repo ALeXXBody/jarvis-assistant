@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J.A.R.V.I.S. satellite — read what is actually in flash</title>
+<script type="module">
+  /* Read-only inspector: bootloader descriptor, partition table, otadata (both
+   * copies) and the app descriptor of each OTA slot, straight out of flash.
+   *
+   * The offsets and struct layouts live in inspect-core.js, which the PC-side
+   * test (tools/test_inspect_core.mjs) runs against the released .bin files —
+   * a read-only page is only useful if its offsets are provably right, and
+   * they are provable without a panel.
+   *
+   * Nothing here writes, erases or modifies flash, and the finish step is
+   * deliberately "no_reset": a reset strategy that toggles EN/IO0 on a native
+   * USB-Serial/JTAG board is the one thing on this page that could disturb the
+   * panel. A RESET tap brings it back to normal boot.
+   */
+  import { ESPLoader, Transport }
+    from "https://unpkg.com/@espressif/esptool-js@0.8.3/bundle.js";
+  import {
+    LAYOUT, APP_DESC_OFF, APP_DESC_SIZE, hex, hexdump,
+    parseBootloaderDesc, parsePartitions, parseOtadata,
+    parseImageHeader, parseAppDesc, activeOtadata, bootSlotForActive, buildVerdict,
+  } from "./inspect-core.js";
+
+  const $ = (id) => document.getElementById(id);
+  const log = (line) => {
+    const box = $("log");
+    box.textContent += line + "\n";
+    box.scrollTop = box.scrollHeight;
+  };
+  const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+  async function readRegion(loader, addr, size, name) {
+    log(`reading ${name}: ${hex(addr, 6)} + ${size} B`);
+    const bytes = await loader.readFlash(addr, size);
+    if (bytes.length !== size) {
+      throw new Error(`${name}: expected ${size} bytes, got ${bytes.length}`);
+    }
+    return bytes;
+  }
+
+  let busy = false;
+
+  async function inspect() {
+    if (busy) return;
+    busy = true;
+    $("connect").disabled = true;
+    $("status").textContent = "connecting…";
+    $("verdict").innerHTML = "";
+    $("tables").innerHTML = "";
+    $("log").textContent = "";
+    $("report").value = "";
+
+    let loader = null;
+    try {
+      const port = await navigator.serial.requestPort();
+      const transport = new Transport(port);
+      loader = new ESPLoader({
+        transport,
+        baudrate: Number($("baud").value),
+        romBaudrate: 115200,
+        terminal: { write: log, error: log },
+      });
+
+      await loader.connect("default_reset", 7, true);
+      log(`chip: ${loader.chip?.CHIP_NAME ?? "?"}`);
+      $("chip").textContent = loader.chip?.CHIP_NAME ?? "?";
+
+      const size = await loader.detectFlashSize();
+      log(`flash size: ${size ?? "?"}`);
+      $("flashsize").textContent = size ?? "?";
+
+      await loader.runStub();
+
+      const state = {};
+      state.bootloader = {
+        raw: await readRegion(loader, LAYOUT.bootloaderDesc, 80, "bootloader descriptor"),
+      };
+      state.bootloader.desc = parseBootloaderDesc(state.bootloader.raw);
+
+      state.partitions = {
+        raw: await readRegion(loader, LAYOUT.partitionTable, 3072, "partition table"),
+      };
+      state.partitions.entries = parsePartitions(state.partitions.raw);
+
+      state.otadata = [];
+      for (const addr of LAYOUT.otadata) {
+        const raw = await readRegion(loader, addr, 32, `otadata copy @${hex(addr, 6)}`);
+        state.otadata.push(parseOtadata(raw, addr));
+      }
+
+      state.slots = [];
+      for (const slot of LAYOUT.slots) {
+        const imageRaw = await readRegion(loader, slot.base, 32, `${slot.label} image header`);
+        const descRaw = await readRegion(loader, slot.base + APP_DESC_OFF, APP_DESC_SIZE, `${slot.label} app descriptor`);
+        state.slots.push({
+          label: slot.label,
+          base: slot.base,
+          image: parseImageHeader(imageRaw),
+          desc: parseAppDesc(descRaw),
+          descRaw,
+        });
+      }
+
+      render(state);
+      $("status").textContent = "done — nothing was written";
+      log("");
+      log("Inspection finished. No flash page was written, erased or modified.");
+      log("Tap the panel's RESET (or unplug/replug) to bring it back to normal boot.");
+    } catch (err) {
+      const msg = err?.message ?? String(err);
+      $("status").textContent = "failed";
+      log(`ERROR: ${msg}`);
+      if (/claim|open|port/i.test(msg) && !/no port/i.test(msg)) {
+        log("→ Close any serial monitor (pio device monitor locks the port), then retry.");
+      }
+      if (/no port/i.test(msg)) {
+        log("→ No port was chosen. Hold BOOT, tap RESET, release BOOT, then connect again.");
+      }
+    } finally {
+      try {
+        await loader?.after("no_reset");
+      } catch {
+        /* the panel just needs a RESET tap */
+      }
+      try {
+        await loader?.transport?.disconnect();
+      } catch {
+        /* already closed */
+      }
+      $("connect").disabled = false;
+      busy = false;
+    }
+  }
+
+  function table(rows, headers) {
+    const head = headers.map((h) => `<th>${h}</th>`).join("");
+    const body = rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("");
+    return `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+  }
+
+  function render(state) {
+    const { bootloader, partitions, otadata, slots } = state;
+    const parts = [];
+
+    parts.push(`<h2>Bootloader (the part OTA can never replace)</h2>` +
+      table(
+        [[
+          bootloader.desc.ok ? "valid" : "NOT a JARVIS bootloader",
+          esc(bootloader.desc.idf) || "?",
+          esc(bootloader.desc.built) || "?",
+          bootloader.desc.version,
+          bootloader.desc.secureVersion,
+        ]],
+        ["descriptor", "IDF", "built", "version", "secure version"]
+      ) +
+      `<pre>${esc(hexdump(bootloader.raw, LAYOUT.bootloaderDesc))}</pre>`);
+
+    parts.push(`<h2>Partition table</h2>` +
+      (partitions.entries.length
+        ? table(
+            partitions.entries.map((p) => [
+              esc(p.label), p.type, esc(p.subtype),
+              hex(p.offset, 6), `${p.size} B`, hex(p.end, 6), p.flags,
+            ]),
+            ["label", "type", "subtype", "offset", "size", "end", "flags"]
+          )
+        : "<p>No valid partition table found.</p>"));
+
+    const active = activeOtadata(otadata);
+    const bootSlot = bootSlotForActive(otadata, slots);
+    const bootLine = active
+      ? `On the next boot the bootloader selects ${bootSlot ? bootSlot.label : "an OTA slot"}` +
+        `${bootSlot && bootSlot.desc.ok ? ` ("${esc(bootSlot.desc.version)}")` : ""} ` +
+        `from ota_seq ${active.seq}, state ${active.stateName}.`
+      : "Neither otadata copy is selectable, so the bootloader falls back to the first app slot.";
+
+    parts.push(`<h2>otadata — which slot the bootloader will boot</h2>` +
+      `<p><strong>${bootLine}</strong></p>` +
+      table(
+        otadata.map((c) => [
+          hex(c.addr, 6), c.seq, esc(c.label) || "-", c.stateName,
+          c.crcOk ? "ok" : `BAD (stored ${hex(c.storedCrc, 8)}, expected ${hex(c.calcCrc, 8)})`,
+          c.empty ? "blank (never used)" : "written",
+        ]),
+        ["copy", "ota_seq", "label", "state", "crc", "region"]
+      ));
+
+    for (const slot of slots) {
+      parts.push(`<h2>${slot.label} @ ${hex(slot.base, 6)}</h2>` +
+        table(
+          [[
+            slot.image.ok ? "0xe9 (image present)" : `${hex(slot.image.magic, 2)} (no image)`,
+            slot.image.ok ? slot.image.segmentCount : "—",
+            hex(slot.image.entry, 8),
+            slot.image.ok ? hex(slot.image.chipId, 4) : "—",
+            slot.desc.ok ? esc(slot.desc.version) : "—",
+            slot.desc.ok ? esc(`${slot.desc.project} / IDF ${slot.desc.idf}`) : "—",
+            slot.desc.ok ? esc(`${slot.desc.date} ${slot.desc.time}`) : "—",
+            slot.desc.ok ? `${slot.desc.mmuPage / 1024} KB` : "—",
+            slot.desc.ok ? `${slot.desc.minEfuse} – ${slot.desc.maxEfuse}` : "—",
+          ]],
+          ["image header", "segments", "entry", "chip id", "app version", "project", "built", "MMU page", "eFuse rev"]
+        ) +
+        `<pre>${esc(hexdump(slot.descRaw, slot.base + APP_DESC_OFF))}</pre>`);
+    }
+
+    $("tables").innerHTML = parts.join("");
+
+    const notes = buildVerdict(state);
+    $("verdict").innerHTML = notes
+      .map((n) => `<p class="note ${n.level}">${n.level === "ok" ? "✓" : n.level === "warn" ? "!" : "✗"} ${esc(n.text)}</p>`)
+      .join("");
+
+    const lines = [
+      "JARVIS panel flash inspection",
+      `page: ${location.href}`,
+      `chip: ${$("chip").textContent}`,
+      `flash: ${$("flashsize").textContent}`,
+      "",
+      `bootloader: ${bootloader.desc.ok ? "ok" : "INVALID"} idf=${bootloader.desc.idf} built=${bootloader.desc.built}`,
+      "partitions:",
+      ...partitions.entries.map((p) => `  ${p.label} ${p.type}/${p.subtype} ${hex(p.offset, 6)} +${p.size}`),
+      ...otadata.map((c) => `otadata@${hex(c.addr, 6)}: seq=${c.seq} state=${c.stateName} crc=${c.crcOk ? "ok" : "BAD"}`),
+      `boot slot: ${active ? `${bootSlot ? bootSlot.label : "ota"} (${bootSlot && bootSlot.desc.ok ? bootSlot.desc.version : "no valid app"}) from seq ${active.seq} state ${active.stateName}` : "none selectable -> first app slot"}`,
+      ...slots.map((s) => `${s.label}@${hex(s.base, 6)}: image=${s.image.ok ? "present" : "none"} ` +
+        `app=${s.desc.ok ? s.desc.version : "INVALID"} idf=${s.desc.idf} built=${s.desc.date} ${s.desc.time}`),
+      "",
+      "verdict:",
+      ...notes.map((n) => `  [${n.level}] ${n.text}`),
+    ];
+    $("report").value = lines.join("\n");
+  }
+
+  $("connect").addEventListener("click", inspect);
+  $("copy").addEventListener("click", async () => {
+    await navigator.clipboard.writeText($("report").value);
+    $("copy").textContent = "copied";
+  });
+  $("save").addEventListener("click", () => {
+    const blob = new Blob([$("report").value], { type: "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "jarvis-flash-inspect.txt";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+</script>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 3rem 1rem; font: 16px/1.6 system-ui, sans-serif; background: #0b0f1a; color: #dbe4ff; }
+  main { max-width: 52rem; margin: 0 auto; }
+  h1 { font-size: 1.7rem; color: #7fd4ff; border-bottom: 1px solid #1d2a4a; padding-bottom: .6rem; }
+  h2 { font-size: 1.1rem; color: #9fb4e8; margin: 1.8rem 0 .5rem; }
+  a { color: #7fd4ff; }
+  code { background: #131b30; border: 1px solid #232f52; border-radius: 4px; padding: .1rem .35rem; font-family: ui-monospace, monospace; font-size: .92em; }
+  pre { background: #131b30; border: 1px solid #232f52; border-radius: 6px; padding: .8rem 1rem; overflow-x: auto; font-size: .82rem; line-height: 1.45; }
+  .card { background: #101a33; border: 1px solid #23335e; border-radius: 10px; padding: 1.2rem 1.4rem; margin: 1.2rem 0; }
+  .fine { color: #7a89b8; font-size: .9rem; }
+  table { border-collapse: collapse; width: 100%; font-size: .88rem; }
+  th, td { border: 1px solid #232f52; padding: .35rem .5rem; text-align: left; font-family: ui-monospace, monospace; }
+  th { background: #16213c; color: #9fb4e8; font-family: system-ui, sans-serif; }
+  button { font: inherit; padding: .55rem 1.1rem; border-radius: 8px; border: 1px solid #2f4a86; background: #1b2c53; color: #dbe4ff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  select { font: inherit; background: #131b30; color: #dbe4ff; border: 1px solid #232f52; border-radius: 6px; padding: .35rem .5rem; }
+  #log { background: #0a1120; border: 1px solid #232f52; border-radius: 6px; padding: .7rem .9rem; height: 12rem; overflow-y: auto; font-family: ui-monospace, monospace; font-size: .82rem; white-space: pre-wrap; }
+  #status { font-weight: 600; color: #7fd4ff; }
+  .note { margin: .5rem 0; padding: .5rem .8rem; border-radius: 8px; border: 1px solid; font-size: .92rem; }
+  .note.ok { border-color: #245c3a; background: #10261a; color: #b6e7c6; }
+  .note.warn { border-color: #6a5620; background: #241d0d; color: #e8d39a; }
+  .note.bad { border-color: #6d2530; background: #260f14; color: #f0b6c0; }
+  textarea { width: 100%; min-height: 12rem; background: #0a1120; color: #dbe4ff; border: 1px solid #232f52; border-radius: 6px; font-family: ui-monospace, monospace; font-size: .82rem; }
+  .badge { display: inline-block; padding: .15rem .6rem; border-radius: 999px; border: 1px solid #245c3a; background: #10261a; color: #b6e7c6; font-size: .8rem; }
+</style>
+</head>
+<body>
+<main>
+
+  <h1>J.A.R.V.I.S. satellite — read what is actually in flash <span class="badge">read-only</span></h1>
+
+  <p>This page opens the panel over USB and <strong>reads</strong> the four things
+  that decide whether an update lands: the <strong>bootloader descriptor</strong>,
+  the <strong>partition table</strong>, the <strong>otadata boot selector</strong>
+  (both copies) and the <strong>app descriptor of each OTA slot</strong>. It
+  writes, erases and modifies nothing, and it reads about 12 KB in total.</p>
+
+  <p class="fine">This is the page that answers “the panel said the update was
+  applied, so why is it back on the old version?” — it shows which slot the
+  bootloader will actually boot and what version is physically sitting in each
+  slot. The panel’s own <code>/api/state</code> can only report what the running
+  app can see; this reads the flash itself.</p>
+
+  <p><a href="index.html">← Installer (INSTALL / UPDATE)</a> ·
+     <a href="console.html">Live serial log</a></p>
+
+  <div class="card">
+    <p style="margin-top:0">
+      <button id="connect">Connect &amp; read flash</button>
+      &nbsp; baud
+      <select id="baud">
+        <option value="460800" selected>460800</option>
+        <option value="921600">921600</option>
+        <option value="115200">115200</option>
+      </select>
+      &nbsp; chip <strong id="chip">—</strong> &nbsp; flash <strong id="flashsize">—</strong>
+      &nbsp; <span id="status">not connected</span>
+    </p>
+    <div id="log">Idle. Connect the panel with a USB-C data cable, then press
+“Connect &amp; read flash” and pick its serial port.
+
+Chrome, Edge or Opera only (Web Serial). If no port appears: hold BOOT, tap
+RESET, release BOOT, then try again.</div>
+  </div>
+
+  <div id="verdict"></div>
+  <div id="tables"></div>
+
+  <div class="card">
+    <h2 style="margin-top:0">Report (paste this back for diagnosis)</h2>
+    <p>
+      <button id="copy">Copy report</button>
+      <button id="save">Save as .txt</button>
+    </p>
+    <textarea id="report" readonly placeholder="Run an inspection to build the report."></textarea>
+  </div>
+
+  <h2>How to read the result</h2>
+  <ul>
+    <li><strong>Bootloader IDF older than the app IDF</strong> — the bootloader in
+        flash predates the firmware you keep releasing. OTA updates the app slots
+        only; it structurally cannot replace the bootloader. One press of
+        <em>UPDATE — keeps Wi-Fi + brain URL</em> on
+        <a href="index.html">index.html</a> re-anchors bootloader, partition table
+        and otadata in place, without touching settings.</li>
+    <li><strong>otadata state <code>PENDING_VERIFY</code></strong> — an update was
+        written and never confirmed. IDF’s bootloader boots it once and, if the new
+        app never reaches <code>esp_ota_mark_app_valid_cancel_rollback()</code>,
+        the next reboot goes back to the old slot.</li>
+    <li><strong>Both slots the same version</strong> — the written image is gone or
+        was never written; the panel is booting the slot it always booted.</li>
+    <li><strong>Idle slot holds the new version</strong> — the OTA write is fine and
+        the failure is in the boot of that image, not in the download.</li>
+  </ul>
+
+  <p class="fine">Offsets come from <code>firmware/partitions.csv</code> and IDF’s
+  own structures (<code>esp_ota_select_entry_t</code>,
+  <code>esp_bootloader_desc_t</code>, <code>esp_app_desc_t</code>), and are checked
+  against the released images by <code>firmware/tools/test_inspect_core.mjs</code>.
+  If the table this page prints disagrees with the panel’s <code>/api/state</code>,
+  the flash layout — not the app — is the thing that changed.</p>
+
+</main>
+</body>
+</html>

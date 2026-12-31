@@ -35,6 +35,8 @@ installable from a plain URL with a single click — no clone, no script.
 |---|---|
 | `index.html` | the installer page (ESP Web Tools button + manual-flash fallback) |
 | `console.html` | live serial log viewer in the browser (Web Serial over USB, zero-install) |
+| `inspect-core.js` | the flash layout + struct parsers (bootloader descriptor, partition table, otadata, image header, app descriptor) shared by `inspect.html` and `firmware/tools/test_inspect_core.mjs` |
+| `inspect.html` | **read-only** USB inspector: prints the bootloader descriptor, partition table, both otadata copies and the app descriptor of each OTA slot, and says which slot the bootloader will boot next. Writes nothing, finishes with `no_reset` |
 | `manifest.json` | ESP Web Tools manifest: `chipFamily ESP32-P4`, the merged image at **offset 0** (fresh install, erases everything) |
 | `manifest-update.json` | ESP Web Tools manifest that re-flashes only bootloader / partition table / OTA slot selector / app, so the settings (NVS) region — Wi-Fi credentials and brain URL — is preserved |
 | `get-latest.sh` | fetches `firmware.factory.bin` plus the update parts from the latest release |
