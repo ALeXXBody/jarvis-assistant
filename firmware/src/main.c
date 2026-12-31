@@ -158,6 +158,17 @@ void app_main(void)
      * an IP still tells us where it stopped.                              */
     jarvis_diag_init();
 
+    /* PROBE: confirm this image BEFORE the crash can happen.
+     * Rollback otherwise sends the panel back to the image it came from
+     * (0.1.17), which has no black-box and cannot say where the new boot
+     * died. Confirming here keeps the panel on THIS image across the crash,
+     * so the next boot reads the trail, skips the stage that killed the
+     * previous boot and comes up reachable. If the fatal stage is one that
+     * cannot be skipped, jarvis_diag_init() puts the old image back in the
+     * boot slot on that next boot instead.                              */
+    jarvis_diag_stage(DIAG_STAGE_MARKOK);
+    jarvis_ota_mark_valid();
+
     jarvis_diag_stage(DIAG_STAGE_BANNER);
     banner();
 
@@ -213,12 +224,9 @@ void app_main(void)
     ESP_LOGI(TAG, "boot complete: state=%s server=%s",
              jarvis_state_name(jarvis_state_get()), cfg->server_url);
 
-    /* --- firmware: confirm this image is good, then look for an update ---- */
-    /* With bootloader rollback enabled a fresh OTA image boots in "pending
-     * verify"; reaching this point means bring-up succeeded, so cancel the
-     * rollback. Then run one background update check (no-op if no URL). */
-    jarvis_diag_stage(DIAG_STAGE_MARKOK);
-    jarvis_ota_mark_valid();
+    /* --- firmware: this image was confirmed at the top of app_main (probe
+     * build: the black-box needs the panel to stay on this image after a
+     * crash). Run one background update check (no-op if no URL).          */
     jarvis_diag_stage(DIAG_STAGE_AUTOCHK);
     if (jarvis_diag_skip_p(DIAG_STAGE_AUTOCHK)) {
         ESP_LOGE(TAG, "SKIPPED autocheck: the previous boot died in this stage");

@@ -4,6 +4,7 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
@@ -175,6 +176,21 @@ void jarvis_diag_init(void)
             ESP_LOGE(TAG, "AUTO-SKIP: stage '%s' will be SKIPPED on this boot "
                           "so the panel can come up and report",
                      jarvis_diag_stage_name(s_last_stage));
+        } else if (!skippable(s_last_stage)) {
+            /* The fatal stage is one this image cannot live without, so the
+             * image cannot be made reachable. Put the previous image back in
+             * the boot slot and reboot into it: a probe that fails in a core
+             * stage still leaves the panel running the image it came from.  */
+            const esp_partition_t *run   = esp_ota_get_running_partition();
+            const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+            if (run && other && other->subtype < run->subtype) {
+                ESP_LOGE(TAG, "stage '%s' cannot be skipped: rolling back to "
+                              "%s, rebooting now",
+                         jarvis_diag_stage_name(s_last_stage), other->label);
+                if (esp_ota_set_boot_partition(other) == ESP_OK) {
+                    esp_restart();
+                }
+            }
         }
     }
     if (s_skipmask) {
