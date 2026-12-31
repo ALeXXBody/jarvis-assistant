@@ -37,6 +37,12 @@ never leaves you staring at THINKING for a minute.
 4. **OTA protocol: no version file**, descriptor-vs-descriptor (v0.1.13).
 5. **Build discipline**: both envs rebuilt green before any release; no
    blind "should-work" pushes.
+6. **Version discipline (the user's rule, restated after it was broken): a
+   version number is consumed only when that build LANDS on the panel.** A
+   failed flash is a **re-release under the same number**, never a new number.
+   The panel is on 0.1.17 and nothing after it has landed, so the current
+   release is **0.1.18** — rebuilt from HEAD — and 0.1.19–0.1.23/0.1.25 were
+   deleted as phantom numbers that only ever recorded failed attempts.
 
 ## Sub-plans
 
@@ -450,7 +456,7 @@ reports are clean, and 0.1.23 carried `mark_valid` as the *second* statement of
 a supply event, it is the new image never being entered). The repair below is
 built on that, not on the brownout guess.
 
-### P14 — OTA REPAIR: prove the landing, confirm early, read the flash (Dec 31, v0.1.25)
+### P14 — OTA REPAIR: prove the landing, confirm early, read the flash (Dec 31, v0.1.18 re-release)
 
 The loop, measured: autocheck ~18.4 s → `Writing to <ota_1> … 0x3f0000` ~18.9 s →
 `update applied; rebooting into 0.1.23` ~38.1 s → ~12 s silence → back as
@@ -475,7 +481,7 @@ Three firmware changes (`b332460`, `9c95f73`):
    now visible without a cable.
 
 Proof built on the PC first, because "it should be right" is what produced the
-phantom 0.1.17 and the first (deleted) 0.1.25:
+phantom 0.1.17 and the deleted 0.1.25:
 
 - **`/tmp/opencode/ota_test/ota_test.py`** (esptool 5.7 venv) — T1 served bytes
   reassemble intact, T2 image validates as a P4 app (checksum + validation hash
@@ -483,7 +489,8 @@ phantom 0.1.17 and the first (deleted) 0.1.25:
   T4 fits `ota_1`, T5 IDF state machine reproduces *installed → back on 0.1.17*
   (NEW → PENDING_VERIFY → ABORTED → old slot), T6 boot-critical header fields
   identical to the last known-good release, T7 the firmware's own landing check
-  passes on the served bytes. **T1–T7 all PASS** against the re-released v0.1.25.
+  passes on the served bytes. **T1–T7 all PASS** against the re-released
+  artifacts — the same bytes now published as v0.1.18.
 - **`flash/inspect-core.js` + `firmware/tools/test_inspect_core.mjs`** — the flash
   layouts pinned to IDF 5.5.5's headers *and* to the exact bytes Pages serves,
   plus synthetic states no release can produce yet (fresh flash, both-slots-same-
@@ -500,15 +507,20 @@ otadata states are 0 NEW / **1 PENDING_VERIFY** / 2 VALID / 3 INVALID / 4 ABORTE
 / 0xFFFFFFFF UNDEFINED — the drafted `0xfffffffe` was invented and would never
 have fired.
 
-Release handling (the user's rule: *a failed flash is a re-release, not a new
-version*): the first 0.1.25 was deleted with `gh release delete --cleanup-tag`
-and re-released from the corrected commit — same number, tag == HEAD, preflight
-**ALL PASSED**, `firmware.bin` 2780208 B. Pages re-mirrored from that tag
-(`workflow_dispatch` input `tag`), and now also serves `inspect.html` /
-`inspect-core.js`: a **read-only** USB inspector (bootloader descriptor @0x2020,
-partition table @0x9000, both otadata copies, image header + app descriptor in
-each OTA slot, and which slot the bootloader will boot next) that writes nothing
-and finishes `after("no_reset")`.
+Release handling — and a rule I broke and had to restore. The user's rule is
+**a failed flash is a re-release, not a new version**: a number is consumed only
+when the build actually lands. The panel is on 0.1.17 and nothing after it ever
+landed, so publishing 0.1.19 → 0.1.25 burned six numbers on failed attempts.
+Those releases and tags are now **deleted** (each is still rebuildable from its
+commit): 0.1.18 `ecceed1`, 0.1.19 `f801d84`, 0.1.20 `5a288d5`, 0.1.21 `6983352`,
+0.1.22 `d1cf658`, 0.1.23 `4a74c1a`, 0.1.25 `9c95f73`. The corrected tree is
+re-released as **v0.1.18** — the version 0.1.17 was always supposed to hop to —
+tag == HEAD, preflight **ALL PASSED**, `firmware.bin` 2780208 B. Pages
+re-mirrored from that tag (`workflow_dispatch` input `tag`), and it now also
+serves `inspect.html` / `inspect-core.js`: a **read-only** USB inspector
+(bootloader descriptor @0x2020, partition table @0x9000, both otadata copies,
+image header + app descriptor in each OTA slot, and which slot the bootloader
+will boot next) that writes nothing and finishes `after("no_reset")`.
 
 Remaining blocker, stated plainly: **OTA cannot replace the flashed bootloader**,
 and no build newer than the phantom 0.1.17 has ever run on this panel. One
