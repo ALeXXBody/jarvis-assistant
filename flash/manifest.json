@@ -1,5 +1,5 @@
 {
-  "name": "JARVIS satellite (GUITION JC8012P4A1C)",
+  "name": "firmware",
   "version": "latest release",
   "new_install_prompt_erase": true,
   "builds": [
