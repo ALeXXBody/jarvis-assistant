@@ -22,7 +22,6 @@ set(jarvis_requires
     esp_event
     esp_netif
     esp_timer
-    lwip
     driver
     esp_driver_i2s
     esp_driver_i2c
