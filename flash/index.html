@@ -86,6 +86,7 @@
     the merged JARVIS image at offset 0.</p>
 
     <esp-web-install-button manifest="manifest.json">
+      <button slot="activate">INSTALL - erases everything (fresh start only)</button>
       <span slot="unsupported">This browser can’t install on ESP devices — use
         Chrome, Edge or Opera on a desktop, or the manual flasher below.</span>
       <span slot="not-allowed">This page must be served over HTTPS or from
@@ -106,6 +107,7 @@
     on the panel survive the update.</p>
 
     <esp-web-install-button manifest="manifest-update.json">
+      <button slot="activate">UPDATE - keeps Wi-Fi + brain URL</button>
       <span slot="unsupported">This browser can’t install on ESP devices — use
         Chrome, Edge or Opera on a desktop.</span>
       <span slot="not-allowed">This page must be served over HTTPS or from
