@@ -48,6 +48,22 @@
 #include "jarvis_webui.h"
 #include "jarvis_diag.h"
 
+/* JARVIS_PROBE (build flag, env:jarvis-panel-probe) strips every panel-hardware
+ * stage out of bring-up: no display, touch, LED, battery, renderer, audio, turn
+ * engine or wake source. What survives is exactly what IDF and the bootloader
+ * must get through before and around app_main, plus NVS / settings / net / Wi-Fi
+ * / WebUI / OTA so the panel stays reachable and reports what it saw.
+ *
+ * One experiment, one question: every OTA image since 0.1.17 dies before the
+ * FIRST statement of app_main, and only two things can be responsible — the
+ * bootloader physically in flash (which OTA structurally cannot replace), or our
+ * own heavy bring-up. A probe that lands proves it was the bring-up and OTA is
+ * fixable in software; a probe that dies identically proves it is the flashed
+ * bootloader and no amount of source changes will ever land. */
+#ifndef JARVIS_PROBE
+#define JARVIS_PROBE 0
+#endif
+
 static const char *TAG = "jarvis";
 
 /* Outcome of each bring-up step; re-reported by the boot report. */
@@ -65,6 +81,7 @@ static void try_log(const char *what, esp_err_t e, bool *ok)
     }
 }
 
+#if !JARVIS_PROBE
 static int battery_pct_from_volts(float v)
 {
     /* Simple Li-ion curve anchor points (resting, rough). */
@@ -84,6 +101,7 @@ static void battery_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(30000));
     }
 }
+#endif /* !JARVIS_PROBE */
 
 static void banner(void)
 {
@@ -199,6 +217,7 @@ void app_main(void)
     }
 
     /* --- BSP bring-up (non-fatal) ---------------------------------------- */
+#if !JARVIS_PROBE
     jarvis_diag_stage(DIAG_STAGE_DISPLAY);
     try_log("display", bsp_display_init(), &s_boot.display);
     jarvis_diag_stage(DIAG_STAGE_TOUCH);
@@ -215,6 +234,7 @@ void app_main(void)
     try_log("audio", jarvis_audio_init(), &s_boot.audio);
     jarvis_diag_stage(DIAG_STAGE_TURN);
     jarvis_turn_init();
+#endif
 
     /* --- connect to the brain -------------------------------------------- */
     jarvis_diag_stage(DIAG_STAGE_WS);
@@ -228,15 +248,19 @@ void app_main(void)
     }
 
     /* --- triggers (touch tap + serial console) --------------------------- */
+#if !JARVIS_PROBE
     jarvis_diag_stage(DIAG_STAGE_WAKE);
     try_log("wake", jarvis_wake_init(), &s_boot.wake);
+#endif
 
     /* --- housekeeping ----------------------------------------------------- */
     jarvis_diag_stage(DIAG_STAGE_TASKS);
+#if !JARVIS_PROBE
     if (xTaskCreatePinnedToCore(battery_task, "jarvis_bat", 3072, NULL, 3,
                                 NULL, 0) != pdPASS) {
         ESP_LOGW(TAG, "battery task not started");
     }
+#endif
     if (xTaskCreatePinnedToCore(boot_recap_task, "jarvis_recap", 4096, NULL, 2,
                                 NULL, 0) != pdPASS) {
         ESP_LOGW(TAG, "boot report task not started");

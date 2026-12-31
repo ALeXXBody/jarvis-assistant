@@ -20,6 +20,10 @@ on:
         description: "Release to publish to the OTA mirror (blank = latest). Use this to RE-RELEASE an older version as the panel's update source."
         required: false
         default: ""
+      ota_probe_asset:
+        description: "Optional: serve THIS asset of <tag> (e.g. firmware.probe.bin) as the OTA image instead of firmware.bin, while the factory image and manifests stay <tag>. Diagnostic probes only, no new version."
+        required: false
+        default: ""
 
 concurrency:
   group: pages
@@ -50,6 +54,24 @@ jobs:
               --pattern 'ota_data_initial.bin' \
               --pattern 'firmware.bin' \
               --dir flash --clobber
+
+      - name: Override the OTA image with a diagnostic probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE: ${{ github.event.inputs.ota_probe_asset }}
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+        run: |
+          # The panel fetches exactly one file: firmware.bin. Swapping only that
+          # file lets a probe run against a real panel while the browser installer
+          # (firmware.factory.bin + the manifests, stamped with $TAG below) keeps
+          # shipping the real release. Nothing else on Pages changes, and no new
+          # version number is consumed: the probe is an ASSET of the same release.
+          if [ -n "$PROBE" ]; then
+            echo "OTA image <- $TAG/$PROBE (factory image and manifests stay $TAG)"
+            gh release download "$TAG" --pattern "$PROBE" --dir flash --clobber
+            mv "flash/$PROBE" flash/firmware.bin
+            ls -l flash/firmware.bin; sha256sum flash/firmware.bin
+          fi
 
       - name: Stamp the manifests with the release version
         env:
