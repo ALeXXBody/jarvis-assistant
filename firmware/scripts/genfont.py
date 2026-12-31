@@ -12,11 +12,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 SRC = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 OUT = "src/jarvis_font.h"
-SIZES = [26, 34, 56]
+# size 3 is the colossal clock: rendered only for its subset (digits + colon
+# + space) so the raster stays small; other chars keep metrics but no bitmap.
+SIZES = [26, 34, 56, 170]
+SUBSETS = {3: set("0123456789: ")}
 FIRST, LAST = 32, 126
 
 def glyphs_for(size):
     font = ImageFont.truetype(SRC, size)
+    subset = SUBSETS.get(size)
     out = []
     for ch in range(FIRST, LAST + 1):
         c = chr(ch)
@@ -25,9 +29,11 @@ def glyphs_for(size):
         x0, y0, x1, y1 = bbox
         w, h = max(0, x1 - x0), max(0, y1 - y0)
         img = Image.new("L", (w, h), 0)
-        if w and h:
+        if w and h and (subset is None or c in subset):
             d = ImageDraw.Draw(img)
             d.text((-x0, -y0), c, font=font, fill=255, anchor="ls")
+        else:
+            w = h = 0
         out.append({
             "adv": int(round(adv)), "data": img.tobytes(),
             "xoff": x0, "yoff": y0, "w": w, "h": h,
@@ -59,6 +65,7 @@ def main():
         f.write("#define JF_SIZE_0 %d  /* labels/status */\n" % SIZES[0])
         f.write("#define JF_SIZE_1 %d  /* body         */\n" % SIZES[1])
         f.write("#define JF_SIZE_2 %d  /* state word   */\n" % SIZES[2])
+        f.write("#define JF_SIZE_3 %d  /* clock (subset: 0-9 : space) */\n" % SIZES[3])
         f.write("#define JF_N_GLYPHS %d /* ascii 32..126 */\n\n" % (LAST - FIRST + 1))
         f.write("typedef struct {\n"
                 "    int16_t  xoff;      /* pen offset x                                 */\n"

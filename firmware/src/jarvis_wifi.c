@@ -23,10 +23,13 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
+#include "esp_sntp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 static const char *TAG = "wifi";
+
+static void sntp_start_once(void);
 
 /* A wrong password used to spin the retry timer every 3 s forever: the
  * setup-sheet scan then raced the reconnect attempt on the C6 and came back
@@ -136,7 +139,23 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         s_join_fails = 0;
         s_connected = true;
         jarvis_state_conn(true, false);
+        sntp_start_once();
     }
+}
+
+/* The colossal clock needs a real time: poll SNTP once the panel has an IP.
+ * Timezone comes from settings (jarvis_settings), applied via tzset().     */
+static void sntp_start_once(void)
+{
+    static bool started;
+    if (started) {
+        return;
+    }
+    started = true;
+    esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, "pool.ntp.org");
+    esp_sntp_init();
+    ESP_LOGI(TAG, "sntp started - clock will sync shortly");
 }
 
 /* One-time bring-up: netif, driver, handlers, mode. Safe to call again:
