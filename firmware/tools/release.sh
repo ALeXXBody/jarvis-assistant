@@ -40,6 +40,13 @@ echo ">> building firmware $VER_NUM"
 # firmware/version.txt (kept out of the repo -.gitignore-), so a release
 # image carries exactly "$VER_NUM"; dev builds fall back to git describe and
 # release.sh removes the file afterwards so they stay truthful.
+#
+# FULL BUILD ONLY. An incremental release build relinks the descriptor onto
+# STALE objects: the label says "$VER_NUM" while the code inside is from an
+# earlier tree (the failure that shipped a "0.1.16" containing 0.1.15-era
+# code). The -sr env needs the same treatment (its PROJECT_VER caching
+# ignores version.txt on incremental builds).                      */
+rm -rf .pio/build/jarvis-panel
 printf '%s\n' "$VER_NUM" > version.txt
 PLATFORMIO_BUILD_FLAGS="${PLATFORMIO_BUILD_FLAGS:-} -D JARVIS_FW_VERSION=\\\"$VER_NUM\\\"" \
     pio run -e jarvis-panel
@@ -53,7 +60,10 @@ cp "$BUILD/bootloader.bin"       dist/bootloader.bin
 cp "$BUILD/partitions.bin"       dist/partitions.bin
 cp "$BUILD/ota_data_initial.bin" dist/ota_data_initial.bin
 
-echo ">> creating release $VERSION on $REPO"
+echo ">> running preflight checks...
+"
+bash tools/preflight.sh "$VERSION" || { echo ">> PREFLIGHT FAILED - release aborted"; exit 1; }
+
 gh release create "$VERSION" \
     dist/firmware.bin dist/firmware.factory.bin \
     dist/bootloader.bin dist/partitions.bin dist/ota_data_initial.bin \
