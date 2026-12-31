@@ -232,6 +232,40 @@ line accuracy ("thinking" showing during the ack while audio already plays),
 audio DMA streaming (continuous I2S feed instead of burst chunks) — all
 parked until the AFE is on-device so we tune against the real thing.
 
+### P11 — AURORA CANVAS UI: design4 approved, firmware shipped (Dec 31, v0.1.18)
+
+The dashboard-style skins (design2/design3 glass sets) were rejected: the panel
+is a voice assistant, not a HA dashboard. design4's five MINIMAL concepts
+(tools/design4/) fixed the language; the user picked M2 AURORA CANVAS and gave
+the firmware go-ahead.
+
+Shipped in v0.1.18 (full build, preflight ALL PASSED, Pages mirror verified
+serving v0.1.18 + byte-identical firmware.bin):
+
+- jarvis_ui.c rewritten: night gradient + starfield, three aurora ribbons AS
+  THE VU METER (mic level drives amplitude/thickness/brightness, syllable
+  ripple while listening; warm amber listening / violet thinking / green
+  speaking / red error), colossal 170 px clock (genfont subset: digits+colon),
+  tracked date, one glass pill (mic dot + a single spoken line). No bars, no
+  tiles.
+- Setup sheet restyled to the same language (glass sheet, hairline dividers,
+  stadium buttons) with a new TIME ZONE field; SNTP starts on IP; tz applied
+  via setenv+tzset.
+- Verification without the panel (it is powered off): tools/ui_sim compiles
+  the SHIPPING jarvis_ui.c on the PC against stubs and dumps frames —
+  pixel-accurate, caught the rounded-rect bracket bug and the ribbon weight
+  before anything reached hardware. Frames published at
+  https://192.168.50.200/design/firmware.html.
+- Release incident caught and fixed: gh created the v0.1.18 tag on the OLD
+  main HEAD (local commits were not pushed yet) — pushed main, moved the tag
+  to ecceed1, fixed the release target_commitish, redeployed Pages from main.
+  Next release: push BEFORE gh release create.
+
+Pending: panel is offline (last seen 0.1.15 boot at .212). On power-up the
+OTA self-check should hop it to 0.1.18; verify the aurora render on glass.
+v0.1.17 (the unauthorized LVGL experiment) is superseded — latest is 0.1.18;
+deleting the 0.1.17 release is a user decision.
+
 ## Execution order
 
 A → E → C → tool-discipline (P1.5) → D (STT vad + graceful no-speech)
