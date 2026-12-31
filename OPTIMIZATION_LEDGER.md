@@ -444,6 +444,84 @@ Cheapest discriminating test, no flash involved: put the panel on a solid
 confirmed, ship the aurora UI. Still dies on strong power -> it is an
 `ota_1`-specific bootloader defect and the UPDATE flash is the fix.
 
+**Superseded:** the user rejected the power hypothesis (the panel's own hardware
+reports are clean, and 0.1.23 carried `mark_valid` as the *second* statement of
+`app_main` and still reverted — a 1–2 s death inside the bootloader window is not
+a supply event, it is the new image never being entered). The repair below is
+built on that, not on the brownout guess.
+
+### P14 — OTA REPAIR: prove the landing, confirm early, read the flash (Dec 31, v0.1.25)
+
+The loop, measured: autocheck ~18.4 s → `Writing to <ota_1> … 0x3f0000` ~18.9 s →
+`update applied; rebooting into 0.1.23` ~38.1 s → ~12 s silence → back as
+`fw=0.1.17 uptime 6-11`. The write is clean; the *landing* is what fails, and
+nothing on the panel could see it.
+
+Three firmware changes (`b332460`, `9c95f73`):
+
+1. **`jarvis_ota_mark_valid()` is the FIRST statement of `app_main`** (rollback
+   stays enabled). If a new image reaches application code at all, it confirms
+   itself before anything else can kill it — so a later revert can no longer be
+   blamed on a missed confirmation.
+2. **Post-finish landing verification.** After `esp_https_ota_finish()`, the
+   firmware reads back the slot it just wrote (`esp_ota_get_partition_description`
+   — IDF's own reader, not a hand-rolled offset) and the otadata target, compares
+   the version against what it downloaded, and **refuses to reboot** when they
+   disagree. A bad OTA now reports itself instead of silently rebooting into a
+   rollback.
+3. **`ota` block in `/api/state`**: written-slot version, otadata target, and the
+   **bootloader descriptor read out of flash** (IDF version + build stamp). That
+   is the one link in the boot chain OTA structurally cannot replace, and it is
+   now visible without a cable.
+
+Proof built on the PC first, because "it should be right" is what produced the
+phantom 0.1.17 and the first (deleted) 0.1.25:
+
+- **`/tmp/opencode/ota_test/ota_test.py`** (esptool 5.7 venv) — T1 served bytes
+  reassemble intact, T2 image validates as a P4 app (checksum + validation hash
+  `(valid)`), T3 OTA image == cable image (`factory[0x20000:] == firmware.bin`),
+  T4 fits `ota_1`, T5 IDF state machine reproduces *installed → back on 0.1.17*
+  (NEW → PENDING_VERIFY → ABORTED → old slot), T6 boot-critical header fields
+  identical to the last known-good release, T7 the firmware's own landing check
+  passes on the served bytes. **T1–T7 all PASS** against the re-released v0.1.25.
+- **`flash/inspect-core.js` + `firmware/tools/test_inspect_core.mjs`** — the flash
+  layouts pinned to IDF 5.5.5's headers *and* to the exact bytes Pages serves,
+  plus synthetic states no release can produce yet (fresh flash, both-slots-same-
+  version, PENDING_VERIFY, ABORTED, stale bootloader, corrupt selector, layout
+  drift). **ALL PASSED.**
+
+Offsets that the test caught before they could mislead anyone at the panel:
+partition magic is `0x50AA` (on-disk `aa 50`, not `0xAA50`); `esp_partition_info_t`
+offset@**+4** size@**+8** label@+12 flags@+28, terminator `0xEBEB`; image header
+entry@**+4**, chip_id is a **u16**@+12, `hash_appended`@**+23**, byte 3 = `0x4f`
+= size nibble 4 (16 MB) in the HIGH nibble / freq `0xf` (80 MHz) in the LOW;
+`esp_app_desc_t` is **256 B** with `mmu_page_size`@**+180** (not 160 B @+156);
+otadata states are 0 NEW / **1 PENDING_VERIFY** / 2 VALID / 3 INVALID / 4 ABORTED
+/ 0xFFFFFFFF UNDEFINED — the drafted `0xfffffffe` was invented and would never
+have fired.
+
+Release handling (the user's rule: *a failed flash is a re-release, not a new
+version*): the first 0.1.25 was deleted with `gh release delete --cleanup-tag`
+and re-released from the corrected commit — same number, tag == HEAD, preflight
+**ALL PASSED**, `firmware.bin` 2780208 B. Pages re-mirrored from that tag
+(`workflow_dispatch` input `tag`), and now also serves `inspect.html` /
+`inspect-core.js`: a **read-only** USB inspector (bootloader descriptor @0x2020,
+partition table @0x9000, both otadata copies, image header + app descriptor in
+each OTA slot, and which slot the bootloader will boot next) that writes nothing
+and finishes `after("no_reset")`.
+
+Remaining blocker, stated plainly: **OTA cannot replace the flashed bootloader**,
+and no build newer than the phantom 0.1.17 has ever run on this panel. One
+browser flash of the full factory image (installer → **UPDATE — keeps Wi-Fi +
+brain URL**) re-anchors bootloader + partitions + otadata and puts the aurora UI
+on glass; the new `ota` block and the inspector then say which bootloader is
+actually on flash, and the first OTA hop is observable instead of inferred.
+
+Lesson (mechanical): when a device reports success and the world shows failure,
+the missing layer is the one neither side can read. Build the reader *and its
+test* against already-published artifacts — the offsets in a diagnostic page are
+as load-bearing as the code it diagnoses.
+
 ## Execution order
 
 A → E → C → tool-discipline (P1.5) → D (STT vad + graceful no-speech)
