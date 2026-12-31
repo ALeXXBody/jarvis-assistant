@@ -138,25 +138,30 @@ static void ota_task(void *arg)
         goto done;
     }
 
+    /* perform() must be LOOPED. It returns ESP_ERR_HTTPS_OTA_IN_PROGRESS
+     * both while streaming and when the CDN closed the stream and the
+     * library resumed with a Range request. The AUTHORITATIVE completion
+     * check is is_complete_data_received() + finish() — NOT the last
+     * perform() return code: v0.1.16's first loop demanded err==ESP_OK
+     * and rejected a fully-downloaded image whose last call returned
+     * IN_PROGRESS ("call again") after the resumed connection finished. */
     ESP_LOGW(TAG, "updating %s -> %s from %s", running, inc.version, img_url);
     jarvis_state_status("Updating firmware...");
-
-    /* perform() must be LOOPED until the data is complete. It also returns
-     * ESP_ERR_HTTPS_OTA_IN_PROGRESS when the CDN closed the stream and the
-     * library resumed with a Range request (GitHub Pages does exactly that)
-     * - that is a "call again", not a failure. The first release of this
-     * flow performed once and treated the resume as fatal.             */
     int64_t deadline_us = esp_timer_get_time() + (int64_t)120 * 1000000;
-    err = esp_https_ota_perform(h);
-    while ((err == ESP_OK || err == ESP_ERR_HTTPS_OTA_IN_PROGRESS) &&
-           !esp_https_ota_is_complete_data_received(h)) {
+    for (;;) {
+        err = esp_https_ota_perform(h);
+        if (esp_https_ota_is_complete_data_received(h)) {
+            break;
+        }
+        if (err != ESP_OK && err != ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
+            break;
+        }
         if (esp_timer_get_time() > deadline_us) {
             err = ESP_ERR_TIMEOUT;
             break;
         }
-        err = esp_https_ota_perform(h);
     }
-    if (err == ESP_OK && esp_https_ota_is_complete_data_received(h)) {
+    if (esp_https_ota_is_complete_data_received(h)) {
         err = esp_https_ota_finish(h);
         if (err == ESP_ERR_OTA_VALIDATE_FAILED) {
             ESP_LOGE(TAG, "new image failed validation");

@@ -206,6 +206,25 @@ range let the resolver move esp_hosted past the field-verified 3.0.9.
 Release: v0.1.16 (OTA from the running broken 0.1.15; no cable; NVS
 preserved by the OTA path).
 
+### P10 — THE CROSSING LANDED (Dec 31, 01:0x)
+
+The panel crossed to 0.1.16 via the browser erase-flash + one 30-second
+settings re-entry (as forecast). Verified FROM THE NAS, not promised:
+
+- WebUI: 36 consecutive requests over 60 s (page + /api/state + /log.txt)
+  all HTTP 200 — the old reboot trigger, now silent.
+- /api/state: fw 0.1.16, state idle, "OpenCode voice server connected.",
+  wifi IoT @ -53 dBm, battery 89%, open_line true.
+- OTA self-check from the panel: fetches, reads the descriptor, compares
+  0.1.16 == 0.1.16, "up to date" — the updater is verified end-to-end at
+  last.
+- Zero panics in the on-device log ring since boot.
+
+The erase-per-USB-flash behavior (esp-web-tools Improv check) remains the
+one open structural item: implementing Improv Serial makes future USB
+crossings settings-preserving. Panels on >= 0.1.16 never need USB again
+(OTA self-update works).
+
 ### P4 — panel UX polish (after P2)
 
 Interrupt-detection misfires (the "speaking → idle 187 ms" flips), status
