@@ -17,6 +17,7 @@ static int       s_last_stage;      /* previous boot's trail */
 static uint32_t  s_last_ms;
 static uint32_t  s_boots;
 static esp_reset_reason_t s_reason; /* why THIS boot started */
+static bool      s_safe = true;     /* bring-up mode for THIS boot */
 
 static const char *const s_stage_names[] = {
     [DIAG_STAGE_NONE]     = "none",
@@ -41,6 +42,7 @@ static const char *const s_stage_names[] = {
     [DIAG_STAGE_AUTOCHK]  = "autocheck",
     [DIAG_STAGE_WEBUI]    = "webui",
     [DIAG_STAGE_DONE]     = "done",
+    [DIAG_STAGE_UIFRAME]  = "first_frame",
 };
 #define DIAG_STAGE_MAX (int)(sizeof(s_stage_names) / sizeof(s_stage_names[0]))
 
@@ -119,6 +121,26 @@ void jarvis_diag_init(void)
                  s_last_stage, jarvis_diag_stage_name(s_last_stage));
     }
 
+    /* Bring-up mode. A boot that never reached DONE, or that ended in a
+     * panic/watchdog, forces the next one into the known-good order: an
+     * experiment that crashes cannot brick the panel, because the
+     * conservative boot always returns with the trail.                  */
+    uint8_t sb = 1;
+    nvs_get_u8(s_h, "safeboot", &sb);
+    bool died = (s_last_stage != DIAG_STAGE_NONE &&
+                 s_last_stage != DIAG_STAGE_DONE) ||
+                s_reason == ESP_RST_PANIC ||
+                s_reason == ESP_RST_INT_WDT ||
+                s_reason == ESP_RST_TASK_WDT;
+    s_safe = (sb != 0);
+    if (died && !s_safe) {
+        ESP_LOGE(TAG, "last boot crashed -> FORCING safe bring-up "
+                      "(re-arm the experiment with /api/cmd safeboot=false)");
+        s_safe = true;
+    }
+    ESP_LOGW(TAG, "bring-up mode: %s", s_safe ? "SAFE (known-good order)"
+                                               : "RISKY (diagnostic order)");
+
     nvs_set_u32(s_h, "boots", s_boots);
     nvs_set_u32(s_h, "reason", (uint32_t)s_reason);
     diag_write_stage(DIAG_STAGE_NVS);
@@ -152,6 +174,22 @@ bool jarvis_diag_autocheck(void)
         nvs_get_u8(s_h, "autocheck", &v);
     }
     return v != 0;
+}
+
+bool jarvis_diag_safeboot(void)
+{
+    return s_safe;
+}
+
+void jarvis_diag_set_safeboot(bool safe)
+{
+    if (!s_open) {
+        return;
+    }
+    nvs_set_u8(s_h, "safeboot", safe ? 1 : 0);
+    nvs_commit(s_h);
+    ESP_LOGW(TAG, "bring-up mode %s takes effect on the NEXT boot",
+             safe ? "SAFE" : "RISKY");
 }
 
 void jarvis_diag_set_autocheck(bool on)

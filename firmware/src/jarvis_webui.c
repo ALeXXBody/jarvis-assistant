@@ -110,7 +110,8 @@ static esp_err_t state_json(char *out, size_t cap)
         " \"ws\": %s, \"battery\": %d, \"mic\": %.3f, \"volume\": %d,"
         " \"open_line\": %s, \"uptime\": %lld,"
         " \"diag\": {\"last_stage\": %d, \"last_stage_name\": \"%s\","
-        " \"last_stage_ms\": %lu, \"reset\": \"%s\", \"boots\": %lu},"
+        " \"last_stage_ms\": %lu, \"reset\": \"%s\", \"boots\": %lu,"
+        " \"mode\": \"%s\"},"
         " \"user_text\": \"%.100s\", \"reply_text\": \"%.200s\"}",
         jarvis_ota_running_version(),
         jarvis_state_name(s.state),
@@ -129,6 +130,7 @@ static esp_err_t state_json(char *out, size_t cap)
         (unsigned long)jarvis_diag_last_stage_ms(),
         jarvis_diag_reset_reason(),
         (unsigned long)jarvis_diag_boot_count(),
+        jarvis_diag_safeboot() ? "safe" : "risky",
         s.user_text,
         s.reply_text);
     return (n < 0 || (size_t)n >= cap) ? ESP_FAIL : ESP_OK;
@@ -292,6 +294,14 @@ static esp_err_t h_cmd(httpd_req_t *req)
                   strstr(body, "\"value\": true") != NULL;
         jarvis_diag_set_autocheck(on);
         resp = on ? "autocheck on" : "autocheck off";
+    } else if (!strcmp(action, "safeboot")) {
+        /* Bring-up mode for the NEXT boot. safe = the order the panel has
+         * always survived; risky = Wi-Fi/WebUI first + log hook at the top.
+         * A risky boot that crashes forces the following boot safe.        */
+        bool safe = strstr(body, "\"value\":true") != NULL ||
+                    strstr(body, "\"value\": true") != NULL;
+        jarvis_diag_set_safeboot(safe);
+        resp = safe ? "next boot: SAFE bring-up" : "next boot: RISKY bring-up";
     } else {
         resp = "unknown action";
     }

@@ -31,6 +31,7 @@
 #include "jarvis_wifi.h"
 #include "jarvis_ws.h"
 #include "jarvis_ota.h"
+#include "jarvis_diag.h"
 #include "freertos/semphr.h"
 
 #include <string.h>
@@ -1025,6 +1026,18 @@ static void ui_task(void *arg)
 {
     (void)arg;
     float t = 0.0f;
+    bool first_frame = true;
+
+    /* Black-box breadcrumb: prove the renderer survived a whole frame on
+     * real glass. A trail that stops at "ui" with no "first_frame" means the
+     * very first draw is what killed the boot. */
+    #define UI_FIRST_FRAME()                                   \
+        do {                                                   \
+            if (first_frame) {                                 \
+                first_frame = false;                           \
+                jarvis_diag_stage(DIAG_STAGE_UIFRAME);         \
+            }                                                  \
+        } while (0)
 
     jarvis_snapshot_t snap;
     while (true) {
@@ -1037,6 +1050,7 @@ static void ui_task(void *arg)
                 fill_rect(fb, 0, 0, SCR_W, SCR_H, C_BG);
                 draw_settings(fb, &snap, t);
                 bsp_display_flush(0, 0, SCR_W, SCR_H);
+                UI_FIRST_FRAME();
                 t += 1.0f / JARVIS_UI_FPS;
                 vTaskDelay(pdMS_TO_TICKS(1000 / JARVIS_UI_FPS));
                 continue;
@@ -1070,6 +1084,7 @@ static void ui_task(void *arg)
             draw_bottom_bar(fb, &snap);
 
             bsp_display_flush(0, 0, SCR_W, SCR_H);
+            UI_FIRST_FRAME();
         }
 
         t += 1.0f / JARVIS_UI_FPS;

@@ -42,6 +42,7 @@
 #define DIAG_STAGE_AUTOCHK  19
 #define DIAG_STAGE_WEBUI    20
 #define DIAG_STAGE_DONE     21
+#define DIAG_STAGE_UIFRAME  22   /* ui_task completed its very first frame */
 
 /* Reads the previous boot's trail (logs it), then starts this boot's.
  * Call right after nvs_flash_init(). */
@@ -58,3 +59,13 @@ uint32_t jarvis_diag_boot_count(void);
 
 bool jarvis_diag_autocheck(void);            /* default true */
 void jarvis_diag_set_autocheck(bool on);
+
+/* Bring-up mode for THIS boot:
+ *   safe  = the known-good order (Wi-Fi and WebUI last; the WebUI installs
+ *           the log hook when it starts)
+ *   risky = join + serve first, log hook at the top of app_main
+ * A boot that died mid-bring-up forces the NEXT boot safe: an experiment can
+ * never brick the panel, because the conservative boot always comes back,
+ * reports the dead boot's trail, and waits for the switch to be set again. */
+bool jarvis_diag_safeboot(void);
+void jarvis_diag_set_safeboot(bool safe);
