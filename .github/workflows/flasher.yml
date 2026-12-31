@@ -46,6 +46,10 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
+          # workflow_dispatch has no release tag: fall back to the latest.
+          if [ -z "$TAG" ]; then
+            TAG=$(curl -fsS https://api.github.com/repos/${{ github.repository }}/releases/latest | grep -oE '"tag_name": *"[^"]+"' | head -1 | grep -oE 'v[0-9.]+')
+          fi
           # tag must name a directory-manifest version "latest release" -> vX.Y.Z
           sed -i "s/\"latest release\"/\"$TAG\"/" flash/manifest.json flash/manifest-update.json
           python3 -m json.tool flash/manifest.json > /dev/null
