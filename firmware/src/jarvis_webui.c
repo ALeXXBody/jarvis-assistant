@@ -32,6 +32,7 @@
 #include "jarvis_wifi.h"
 #include "jarvis_audio.h"
 #include "jarvis_settings.h"
+#include "jarvis_diag.h"
 
 static const char *TAG = "webui";
 
@@ -108,6 +109,8 @@ static esp_err_t state_json(char *out, size_t cap)
         " \"wifi\": {\"ssid\": \"%.60s\", \"rssi\": %d, \"ip\": \"%s\"},"
         " \"ws\": %s, \"battery\": %d, \"mic\": %.3f, \"volume\": %d,"
         " \"open_line\": %s, \"uptime\": %lld,"
+        " \"diag\": {\"last_stage\": %d, \"last_stage_name\": \"%s\","
+        " \"last_stage_ms\": %lu, \"reset\": \"%s\", \"boots\": %lu},"
         " \"user_text\": \"%.100s\", \"reply_text\": \"%.200s\"}",
         jarvis_ota_running_version(),
         jarvis_state_name(s.state),
@@ -121,6 +124,11 @@ static esp_err_t state_json(char *out, size_t cap)
         cfg.volume,
         cfg.open_line ? "true" : "false",
         (long long)uptime_s(),
+        jarvis_diag_last_stage(),
+        jarvis_diag_stage_name(jarvis_diag_last_stage()),
+        (unsigned long)jarvis_diag_last_stage_ms(),
+        jarvis_diag_reset_reason(),
+        (unsigned long)jarvis_diag_boot_count(),
         s.user_text,
         s.reply_text);
     return (n < 0 || (size_t)n >= cap) ? ESP_FAIL : ESP_OK;
@@ -134,7 +142,7 @@ static esp_err_t state_json(char *out, size_t cap)
 
 static esp_err_t h_state(httpd_req_t *req)
 {
-    char buf[1024];
+    char buf[1536];
     CHECK(req, state_json(buf, sizeof(buf)) == ESP_OK);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
@@ -239,7 +247,7 @@ static bool read_json_body(httpd_req_t *req, char *out, size_t cap)
 
 static esp_err_t h_cmd(httpd_req_t *req)
 {
-    char body[256];
+    char body[320];
     if (!read_json_body(req, body, sizeof(body))) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad body");
     }
@@ -270,6 +278,20 @@ static esp_err_t h_cmd(httpd_req_t *req)
     } else if (!strcmp(action, "reconnect")) {
         jarvis_ws_start(jarvis_settings()->server_url);
         resp = "reconnecting";
+    } else if (!strcmp(action, "ota_url")) {
+        /* Point the OTA updater at any base URL ("" disables updates). A
+         * local http:// server is fine: esp_https_ota defers the scheme to
+         * esp_http_client. This is how a probe image is served from the NAS
+         * without waiting on GitHub + Pages. */
+        char url[200] = "";
+        json_str(body, "value", url, sizeof(url));
+        esp_err_t e = jarvis_settings_set_ota_url(url);
+        resp = (e == ESP_OK) ? "ota_url updated" : "ota_url rejected";
+    } else if (!strcmp(action, "autocheck")) {
+        bool on = strstr(body, "\"value\":true") != NULL ||
+                  strstr(body, "\"value\": true") != NULL;
+        jarvis_diag_set_autocheck(on);
+        resp = on ? "autocheck on" : "autocheck off";
     } else {
         resp = "unknown action";
     }
@@ -397,14 +419,24 @@ static esp_err_t h_index(httpd_req_t *req)
 }
 
 static httpd_handle_t s_httpd;
+static bool s_log_hooked;
+
+void jarvis_webui_log_start(void)
+{
+    if (s_log_hooked) {
+        return;
+    }
+    s_log_hooked = true;
+    /* capture the log for the tail endpoint (chained to the console) */
+    s_log_prev = esp_log_set_vprintf(log_capture_vprintf);
+}
 
 esp_err_t jarvis_webui_start(void)
 {
     if (s_httpd) {
         return ESP_OK;
     }
-    /* capture the log for the tail endpoint (chained to the console) */
-    s_log_prev = esp_log_set_vprintf(log_capture_vprintf);
+    jarvis_webui_log_start();
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     /* The default 4 KB httpd stack is not survivable for these handlers:

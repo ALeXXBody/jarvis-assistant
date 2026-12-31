@@ -4,6 +4,7 @@
 #include "jarvis_state.h"
 #include "jarvis_wifi.h"
 #include "jarvis_ws.h"
+#include "jarvis_diag.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -251,6 +252,13 @@ static void autocheck_task(void *arg)
      * up after boot (or later, via the setup page), so a single check at boot
      * would never run on a panel that joins the network afterwards.          */
     while (true) {
+        if (!jarvis_diag_autocheck()) {
+            /* /api/cmd {"action":"autocheck","value":false} parks the panel
+             * on its current image - the loop-breaker while a crashing
+             * probe image is still on the OTA server. */
+            vTaskDelay(pdMS_TO_TICKS(60 * 1000));
+            continue;
+        }
         if (net_up()) {
             jarvis_ota_check_async();
             vTaskDelay(pdMS_TO_TICKS(30 * 60 * 1000));
