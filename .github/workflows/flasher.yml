@@ -15,6 +15,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release to publish to the OTA mirror (blank = latest). Use this to RE-RELEASE an older version as the panel's update source."
+        required: false
+        default: ""
 
 concurrency:
   group: pages
@@ -32,8 +37,12 @@ jobs:
       - name: Download the released panel image
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
         run: |
+          if [ -z "$TAG" ]; then
+            TAG=$(curl -fsS https://api.github.com/repos/${{ github.repository }}/releases/latest | grep -oE '"tag_name": *"[^"]+"' | head -1 | grep -oE 'v[0-9.]+')
+          fi
+          echo "Publishing release $TAG to the OTA mirror"
           gh release download "$TAG" \
               --pattern 'firmware.factory.bin' \
               --pattern 'bootloader.bin' \
@@ -44,22 +53,29 @@ jobs:
 
       - name: Stamp the manifests with the release version
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
         run: |
-          # workflow_dispatch has no release tag: fall back to the latest.
+          # workflow_dispatch without a tag input: fall back to the latest.
           if [ -z "$TAG" ]; then
             TAG=$(curl -fsS https://api.github.com/repos/${{ github.repository }}/releases/latest | grep -oE '"tag_name": *"[^"]+"' | head -1 | grep -oE 'v[0-9.]+')
           fi
-          # tag must name a directory-manifest version "latest release" -> vX.Y.Z
-          sed -i "s/\"latest release\"/\"$TAG\"/" flash/manifest.json flash/manifest-update.json
-          python3 -m json.tool flash/manifest.json > /dev/null
-          python3 -m json.tool flash/manifest-update.json > /dev/null
+          # Set the version field of BOTH manifests to the tag whose .bin assets
+          # were just downloaded, so the label and the bytes can never disagree.
+          # (sed on a literal only worked while the repo files said "latest release".)
+          python3 - "$TAG" <<'PY'
+          import json, sys
+          tag = sys.argv[1]
+          for name in ("flash/manifest.json", "flash/manifest-update.json"):
+              with open(name) as f:
+                  m = json.load(f)
+              m["version"] = tag
+              with open(name, "w") as f:
+                  json.dump(m, f, indent=2)
+                  f.write("\n")
+              print(f"{name} -> {m['version']}")
+          PY
           # index.html fetches fw-version.txt to announce which version the page
-          # will install. Without it the page shows "fw-version.txt not found"
-          # and the user cannot tell what is being flashed — which is exactly how
-          # a rollback loop looks like "it's installing an older firmware".
-          # Write it from the SAME tag the .bin assets came from, so the label
-          # and the bytes can never disagree.
+          # will install. Without it the page cannot name what it is flashing.
           printf '%s\n' "$TAG" > flash/fw-version.txt
           echo "fw-version.txt -> $(cat flash/fw-version.txt)"
 
